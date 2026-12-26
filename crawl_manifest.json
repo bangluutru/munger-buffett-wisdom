@@ -1,0 +1,158 @@
+{
+  "updated_at_utc": "2026-12-26T16:11:57.208177+00:00",
+  "source_urls": [
+    "https://advantageousdivergence.com/",
+    "https://advantageousdivergence.com/munger/",
+    "https://advantageousdivergence.com/buffett/"
+  ],
+  "output_dir": "/Users/tranhaibang/.gemini/antigravity-ide/scratch/advantageous-divergence-archive",
+  "crawl": {
+    "elapsed_seconds": 429.19,
+    "queued_files_excluding_catalogs": 1482,
+    "status_counts": {
+      "downloaded": 1482,
+      "skipped": 0,
+      "failed": 0
+    },
+    "downloaded_plus_skipped_bytes": 106921908,
+    "counts_by_group_category": {
+      "root": {
+        "static": 1
+      },
+      "munger": {
+        "static": 8,
+        "about": 1,
+        "doc": 480,
+        "idea": 58,
+        "person": 62,
+        "shard_m": 6,
+        "shard_o": 8,
+        "catalog": 1
+      },
+      "buffett": {
+        "static": 8,
+        "about": 1,
+        "doc": 610,
+        "idea": 95,
+        "person": 116,
+        "shard_m": 14,
+        "shard_o": 14,
+        "catalog": 1
+      }
+    },
+    "catalog_summaries": {
+      "munger": {
+        "docs": 480,
+        "ideas": 58,
+        "people": 62,
+        "speakers": 388,
+        "sections": 11,
+        "shards": {
+          "m": 6,
+          "o": 8
+        },
+        "stats": {
+          "docs": 480,
+          "words": 3053323,
+          "mwords": 1162704,
+          "passages": 19304,
+          "years": [
+            1971,
+            2024
+          ]
+        }
+      },
+      "buffett": {
+        "docs": 610,
+        "ideas": 95,
+        "people": 116,
+        "speakers": 423,
+        "sections": 12,
+        "shards": {
+          "m": 14,
+          "o": 14
+        },
+        "stats": {
+          "docs": 610,
+          "words": 4337185,
+          "mwords": 2592728,
+          "years": [
+            1951,
+            2026
+          ],
+          "passages": 40143
+        }
+      }
+    },
+    "failed_count": 0,
+    "failures": []
+  },
+  "export": {
+    "elapsed_seconds": 3.78,
+    "archives": {
+      "munger": {
+        "docs_exported": 480,
+        "docs_expected": 480,
+        "ideas_exported": 58,
+        "people_exported": 62,
+        "passages_m_exported": 19304,
+        "passages_m_expected": 19304,
+        "passages_o_exported": 26022,
+        "m_tuple_lengths": [
+          8,
+          9
+        ],
+        "o_tuple_lengths": [
+          4
+        ],
+        "block_types": {
+          "h2": 1743,
+          "h3": 4963,
+          "l": 282,
+          "n": 630,
+          "p": 51650,
+          "q": 80,
+          "t": 105
+        },
+        "checks": {
+          "docs_match": true,
+          "passages_m_match": true
+        }
+      },
+      "buffett": {
+        "docs_exported": 610,
+        "docs_expected": 610,
+        "ideas_exported": 95,
+        "people_exported": 116,
+        "passages_m_exported": 40143,
+        "passages_m_expected": 40143,
+        "passages_o_exported": 40892,
+        "m_tuple_lengths": [
+          7
+        ],
+        "o_tuple_lengths": [
+          4
+        ],
+        "block_types": {
+          "h1": 1,
+          "h2": 1251,
+          "h3": 3948,
+          "p": 80719,
+          "t": 316
+        },
+        "checks": {
+          "docs_match": true,
+          "passages_m_match": true
+        }
+      }
+    },
+    "all_ok": true
+  },
+  "bytes_by_directory": {
+    "site": 108096109,
+    "markdown": 44760728,
+    "exports": 489974350,
+    "total": 642871703
+  },
+  "all_ok": true
+}

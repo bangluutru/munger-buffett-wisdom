@@ -1,0 +1,23 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+
+# Cloudflare / build / runtime state
+.wrangler/
+node_modules/
+web/data/bans.json
+*.tmp
+*.tmp.*
+.DS_Store
+
+# Large raw crawled archives & local seed dumps (reproducible via scripts/)
+# These are hosted in Cloudflare D1 in production, not committed to the public Git repo.
+exports/
+site/
+markdown/
+scripts/batches/
+scripts/translated/
+scripts/d1_seed/

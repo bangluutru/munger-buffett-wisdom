@@ -1,0 +1,16 @@
+{
+  "name": "munger-buffett-wisdom-vi",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Bilingual English-Vietnamese Munger & Buffett Wisdom Learning Hub (Mức 2 Security)",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "start": "node server/index.mjs",
+    "dev": "node --watch server/index.mjs",
+    "test": "node --test tests/server.test.mjs",
+    "unban": "node scripts/unban_ip.mjs"
+  }
+}

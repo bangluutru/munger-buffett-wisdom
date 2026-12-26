@@ -1,0 +1,46 @@
+{
+  "name": "munger-buffett-wisdom",
+  "main": "./worker/index.mjs",
+  "compatibility_date": "2026-12-26",
+  "compatibility_flags": ["nodejs_compat"],
+  // Temporary free workers.dev subdomain as chosen by user.
+  // For custom domain hardening later: attach route/custom_domain, update ALLOWED_ORIGINS
+  // and TURNSTILE_HOSTNAMES, then set "workers_dev": false.
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.05
+    }
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "munger-buffett-db",
+      "database_id": "a5c6c9df-e409-41d8-9b51-e310b39a87ad"
+    }
+  ],
+  "vars": {
+    "NODE_ENV": "production",
+    "ALLOWED_ORIGINS": "https://munger-buffett-wisdom.bangluutru.workers.dev",
+    "GEMINI_MODEL": "gemini-2.5-flash",
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAHDNtd4RgjdFq0I2",
+    "TURNSTILE_HOSTNAMES": "munger-buffett-wisdom.bangluutru.workers.dev",
+    "AI_RATE_LIMIT_MAX": "10",
+    "AI_RATE_LIMIT_WINDOW_SEC": "60",
+    "DAILY_AI_CAP": "200",
+    "SEARCH_RATE_LIMIT_MAX": "60",
+    "GENERAL_BURST_LIMIT": "180"
+  }
+}
