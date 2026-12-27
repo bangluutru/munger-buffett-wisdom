@@ -128,6 +128,17 @@ def open_cache() -> sqlite3.Connection:
             PRIMARY KEY (archive, doc_id)
         )"""
     )
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS d1_synced (
+            archive TEXT NOT NULL,
+            doc_id TEXT NOT NULL,
+            translated_blocks INTEGER NOT NULL,
+            total_blocks INTEGER NOT NULL,
+            title_vi TEXT,
+            synced_at INTEGER NOT NULL,
+            PRIMARY KEY (archive, doc_id)
+        )"""
+    )
     conn.commit()
     return conn
 
@@ -405,15 +416,27 @@ def cmd_sync_local() -> None:
     cache.close()
 
 
-def cmd_export_d1_sql(out_dir: pathlib.Path, only_wave: str | None = None, only_full: bool = False) -> list[pathlib.Path]:
+def cmd_export_d1_sql(
+    out_dir: pathlib.Path,
+    only_wave: str | None = None,
+    only_full: bool = False,
+    incremental: bool = False,
+) -> list[pathlib.Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     for old in out_dir.glob("*.sql"):
         old.unlink()
+    manifest_path = out_dir / "manifest_docs.json"
+    if manifest_path.exists():
+        manifest_path.unlink()
 
     cache = open_cache()
     arch = sqlite3.connect(f"file:{ARCHIVE_DB}?mode=ro", uri=True)
     block_map = dict(cache.execute("SELECT text_hash, text_vi FROM block_cache").fetchall())
     title_map = {(r[0], r[1]): r[2] for r in cache.execute("SELECT archive, doc_id, title_vi FROM title_cache").fetchall()}
+    synced_map: dict[tuple[str, str], tuple[int, int, str | None]] = {}
+    if incremental:
+        for r in cache.execute("SELECT archive, doc_id, translated_blocks, total_blocks, title_vi FROM d1_synced").fetchall():
+            synced_map[(r[0], r[1])] = (int(r[2]), int(r[3]), r[4])
     docs = load_all_docs(arch)
 
     schema_file = out_dir / "000_vi_schema.sql"
@@ -442,8 +465,10 @@ CREATE TABLE IF NOT EXISTS doc_chunks_vi (
     buf_bytes = 0
     file_idx = 1
     exported_docs = 0
+    skipped_synced = 0
     exported_chunks = 0
     max_stmt = 0
+    manifest_docs: list[dict[str, Any]] = []
 
     def flush() -> None:
         nonlocal buf, buf_bytes, file_idx
@@ -477,6 +502,9 @@ CREATE TABLE IF NOT EXISTS doc_chunks_vi (
         title_vi, translated, total_non_empty, arr = res
         if only_full and translated < total_non_empty:
             continue
+        if incremental and synced_map.get((d["archive"], d["doc_id"])) == (translated, total_non_empty, title_vi):
+            skipped_synced += 1
+            continue
         a_sql = sql_str(d["archive"])
         id_sql = sql_str(d["doc_id"])
         add_stmt(f"DELETE FROM doc_chunks_vi WHERE archive={a_sql} AND doc_id={id_sql};")
@@ -491,12 +519,20 @@ CREATE TABLE IF NOT EXISTS doc_chunks_vi (
                 f"VALUES ({a_sql},{id_sql},{idx},{sql_str(ch)});"
             )
             exported_chunks += 1
+        manifest_docs.append({
+            "archive": d["archive"],
+            "doc_id": d["doc_id"],
+            "translated_blocks": translated,
+            "total_blocks": total_non_empty,
+            "title_vi": title_vi,
+        })
         exported_docs += 1
 
     flush()
+    manifest_path.write_text(json.dumps(manifest_docs, ensure_ascii=False), encoding="utf-8")
     print(
-        f"Exported D1 SQL to {out_dir}: files={len(files)}, docs={exported_docs}, "
-        f"chunks={exported_chunks}, max_stmt={max_stmt:,} bytes"
+        f"Exported D1 SQL to {out_dir}: files={len(files)}, docs={exported_docs} "
+        f"(skipped_already_synced={skipped_synced}), chunks={exported_chunks}, max_stmt={max_stmt:,} bytes"
     )
     arch.close()
     cache.close()
@@ -524,7 +560,57 @@ def cmd_apply_d1_sql(sql_dir: pathlib.Path) -> None:
             print(proc.stdout)
             print(proc.stderr)
             raise RuntimeError(f"wrangler d1 execute failed on {fp.name} (rc={proc.returncode})")
+    manifest_path = sql_dir / "manifest_docs.json"
+    if manifest_path.exists():
+        rows = json.loads(manifest_path.read_text(encoding="utf-8"))
+        if rows:
+            cache = open_cache()
+            now = int(time.time())
+            cache.executemany(
+                """INSERT OR REPLACE INTO d1_synced (archive, doc_id, translated_blocks, total_blocks, title_vi, synced_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                [
+                    (r["archive"], r["doc_id"], int(r["translated_blocks"]), int(r["total_blocks"]), r.get("title_vi"), now)
+                    for r in rows
+                ],
+            )
+            cache.commit()
+            cache.close()
+            print(f"Recorded {len(rows)} synced docs into d1_synced.")
     print(f"Applied {len(sql_files)} SQL files to remote D1 munger-buffett-db.")
+
+
+def cmd_seed_synced_from_remote() -> None:
+    """Pull currently synced full doc keys from remote D1 into local d1_synced table."""
+    proc = subprocess.run(
+        [
+            "npx", "-y", "wrangler@latest", "d1", "execute",
+            "munger-buffett-db", "--remote", "--json",
+            "--command", "SELECT archive, doc_id, translated_blocks, total_blocks, title_vi FROM doc_meta_vi WHERE translated_blocks >= total_blocks AND total_blocks > 0;",
+        ],
+        cwd=str(WEB_DIR),
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    if proc.returncode != 0:
+        print(proc.stderr)
+        raise RuntimeError(f"Failed to query remote doc_meta_vi (rc={proc.returncode})")
+    payload = json.loads(proc.stdout)
+    results = payload[0].get("results", []) if isinstance(payload, list) and payload else []
+    cache = open_cache()
+    now = int(time.time())
+    cache.executemany(
+        """INSERT OR REPLACE INTO d1_synced (archive, doc_id, translated_blocks, total_blocks, title_vi, synced_at)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        [
+            (r["archive"], r["doc_id"], int(r["translated_blocks"]), int(r["total_blocks"]), r.get("title_vi"), now)
+            for r in results
+        ],
+    )
+    cache.commit()
+    cache.close()
+    print(f"Seeded d1_synced with {len(results)} full docs already live on remote D1.")
 
 
 def main() -> None:
@@ -535,15 +621,24 @@ def main() -> None:
     parser.add_argument("--export-d1-sql", type=pathlib.Path)
     parser.add_argument("--only-wave", choices=["1A", "1B", "2", "3"])
     parser.add_argument("--only-full", action="store_true")
+    parser.add_argument("--incremental", action="store_true")
+    parser.add_argument("--seed-synced-from-remote", action="store_true")
     parser.add_argument("--apply-d1-sql", type=pathlib.Path)
     args = parser.parse_args()
 
     if args.init:
         cmd_init()
+    if args.seed_synced_from_remote:
+        cmd_seed_synced_from_remote()
     if args.sync_local:
         cmd_sync_local()
     if args.export_d1_sql:
-        cmd_export_d1_sql(args.export_d1_sql, only_wave=args.only_wave, only_full=args.only_full)
+        cmd_export_d1_sql(
+            args.export_d1_sql,
+            only_wave=args.only_wave,
+            only_full=args.only_full,
+            incremental=args.incremental,
+        )
     if args.apply_d1_sql:
         cmd_apply_d1_sql(args.apply_d1_sql)
     if args.status:
