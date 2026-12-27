@@ -124,6 +124,46 @@ export class ArchiveEngine {
     }
   }
 
+  _enrichPassagesWithVi(rows) {
+    if (!Array.isArray(rows) || !rows.length) return rows;
+    const docCache = new Map();
+    const loadEntry = (archive, docId) => {
+      if (!VALID_ARCHIVES.has(archive) || !SAFE_ID_RE.test(docId || "")) return null;
+      const key = `${archive}:${docId}`;
+      if (docCache.has(key)) return docCache.get(key);
+      let entry = null;
+      try {
+        const baseDir = path.resolve(this.siteMirrorDir, archive, "data", "doc");
+        const docPath = path.resolve(baseDir, `${docId}.json`);
+        if (docPath.startsWith(baseDir + path.sep) && fs.existsSync(docPath)) {
+          const rawDoc = JSON.parse(fs.readFileSync(docPath, "utf8"));
+          const blocks = Array.isArray(rawDoc.blocks) ? rawDoc.blocks : [];
+          const metaVi = this.db
+            .prepare("SELECT title_vi FROM doc_meta_vi WHERE archive = ? AND doc_id = ?")
+            .get(archive, docId);
+          const viRows = this.db
+            .prepare("SELECT chunk FROM doc_chunks_vi WHERE archive = ? AND doc_id = ? ORDER BY chunk_idx ASC")
+            .all(archive, docId);
+          const blocksVi = viRows && viRows.length ? safeParseJsonArray(viRows.map((r) => r.chunk).join("")) : null;
+          entry = { titleVi: metaVi?.title_vi || null, blocks, blocksVi };
+        }
+      } catch {
+        entry = null;
+      }
+      docCache.set(key, entry);
+      return entry;
+    };
+
+    return rows.map((r) => {
+      const entry = loadEntry(r.archive, r.doc_id);
+      return {
+        ...r,
+        doc_title_vi: entry?.titleVi || null,
+        text_vi: entry ? extractPassageVi(entry.blocks, entry.blocksVi, Number(r.block_index), r.text) : null,
+      };
+    });
+  }
+
   searchArchive({ q, archive = "all", scope = "principal", yearFrom = null, yearTo = null, limit = 20, offset = 0 }) {
     const ftsQuery = buildSafeFtsQuery(q, "AND");
     if (!ftsQuery) {
@@ -202,7 +242,7 @@ export class ArchiveEngine {
       total: Number(countRow?.cnt || 0),
       limit: safeLimit,
       offset: safeOffset,
-      results,
+      results: this._enrichPassagesWithVi(results),
     };
   }
 
@@ -259,7 +299,7 @@ export class ArchiveEngine {
       archive,
       slug,
       total: Number(countRow?.cnt || 0),
-      results: filtered,
+      results: this._enrichPassagesWithVi(filtered),
     };
   }
 
@@ -293,27 +333,29 @@ export class ArchiveEngine {
       )
       .all(archive, likePattern, safeLimit, safeOffset);
 
+    const filtered = rows
+      .filter((r) => safeParseJsonArray(r.people_slugs_json).includes(slug))
+      .map((r) => ({
+        archive: r.archive,
+        doc_id: r.doc_id,
+        block_index: r.block_index,
+        speaker: r.speaker,
+        text: r.text,
+        scene: r.scene || "",
+        score: r.score,
+        doc_title: r.doc_title,
+        date: r.date,
+        year: r.year,
+        section: r.section,
+        text_type: r.text_type,
+        source_url: r.source_url,
+      }));
+
     return {
       archive,
       slug,
       total: Number(countRow?.cnt || 0),
-      results: rows
-        .filter((r) => safeParseJsonArray(r.people_slugs_json).includes(slug))
-        .map((r) => ({
-          archive: r.archive,
-          doc_id: r.doc_id,
-          block_index: r.block_index,
-          speaker: r.speaker,
-          text: r.text,
-          scene: r.scene || "",
-          score: r.score,
-          doc_title: r.doc_title,
-          date: r.date,
-          year: r.year,
-          section: r.section,
-          text_type: r.text_type,
-          source_url: r.source_url,
-        })),
+      results: this._enrichPassagesWithVi(filtered),
     };
   }
 
@@ -635,7 +677,11 @@ export class ArchiveEngine {
       };
       mungerCitations = fetchByArch("munger", 4);
       buffettCitations = fetchByArch("buffett", 4);
-      archiveHits = [...mungerCitations, ...buffettCitations];
+      const enrichedAll = this._enrichPassagesWithVi([...mungerCitations, ...buffettCitations]);
+      const mLen = mungerCitations.length;
+      mungerCitations = enrichedAll.slice(0, mLen);
+      buffettCitations = enrichedAll.slice(mLen);
+      archiveHits = enrichedAll;
     } else {
       archiveHits = this.searchArchive({ q: qRaw, scope: "principal", limit: 8 }).results;
       mungerCitations = archiveHits.filter((r) => r.archive === "munger").slice(0, 4);
@@ -686,6 +732,27 @@ export class ArchiveEngine {
       ftsTermsUsed: [...new Set(expandedTerms)].slice(0, 10),
     };
   }
+}
+
+function extractPassageVi(blocks, blocksVi, blockIndex, passageText) {
+  if (!Array.isArray(blocks) || !Array.isArray(blocksVi)) return null;
+  if (!Number.isInteger(blockIndex) || blockIndex < 0 || blockIndex >= blocks.length) return null;
+  const normTarget = String(passageText || "").replace(/\s+/g, " ").trim();
+  const accEn = [];
+  const accVi = [];
+  for (let j = blockIndex; j < blocks.length && j - blockIndex < 15; j += 1) {
+    const blk = blocks[j];
+    const enPart = Array.isArray(blk) && blk.length > 2 ? String(blk[2] || "").replace(/\s+/g, " ").trim() : "";
+    if (enPart) {
+      accEn.push(enPart);
+      if (typeof blocksVi[j] === "string" && blocksVi[j].trim()) {
+        accVi.push(blocksVi[j].trim());
+      }
+    }
+    const joined = accEn.join(" ");
+    if (joined === normTarget || joined.length >= Math.max(1, normTarget.length - 2)) break;
+  }
+  return accVi.length ? accVi.join(" ") : null;
 }
 
 function safeParseJsonArray(raw) {

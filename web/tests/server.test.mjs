@@ -207,6 +207,15 @@ test("FTS5 search sanitization, cross-site blocking, and Origin check on POST /a
     assert.equal(s1.status, 200);
     const d1 = await s1.json();
     assert.ok(d1.total > 0);
+    assert.ok(typeof d1.results[0].doc_title_vi === "string" && d1.results[0].doc_title_vi.trim().length > 0, "search result should include doc_title_vi");
+    assert.ok(typeof d1.results[0].text_vi === "string" && d1.results[0].text_vi.trim().length > 0, "search result should include text_vi");
+
+    const mp = await fetch(`${baseUrl}/api/model-passages/munger/inversion?limit=3`, { headers: { "User-Agent": BROWSER_UA } });
+    assert.equal(mp.status, 200);
+    const mpData = await mp.json();
+    assert.ok(mpData.results.length > 0);
+    assert.ok(typeof mpData.results[0].doc_title_vi === "string" && mpData.results[0].doc_title_vi.trim().length > 0, "model passage should include doc_title_vi");
+    assert.ok(typeof mpData.results[0].text_vi === "string" && mpData.results[0].text_vi.trim().length > 0, "model passage should include text_vi");
 
     const s2 = await fetch(`${baseUrl}/api/search?q=${encodeURIComponent('"OR NOT ()* --')}`, {
       headers: { "User-Agent": BROWSER_UA },
@@ -238,6 +247,9 @@ test("FTS5 search sanitization, cross-site blocking, and Origin check on POST /a
     const askData = await okAsk.json();
     assert.equal(askData.mode, "smart");
     assert.ok(Array.isArray(askData.archiveHits));
+    assert.ok(askData.archiveHits.length > 0);
+    assert.ok(typeof askData.archiveHits[0].doc_title_vi === "string" && askData.archiveHits[0].doc_title_vi.trim().length > 0, "ask citation should include doc_title_vi");
+    assert.ok(typeof askData.archiveHits[0].text_vi === "string" && askData.archiveHits[0].text_vi.trim().length > 0, "ask citation should include text_vi");
   });
 });
 

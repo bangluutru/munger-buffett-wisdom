@@ -12,6 +12,7 @@ const liveStatus = document.getElementById("live-status");
 const readerDialog = document.getElementById("reader-dialog");
 const readerMeta = document.getElementById("reader-dialog-meta");
 const readerTitle = document.getElementById("reader-dialog-title");
+const readerSubtitle = document.getElementById("reader-dialog-subtitle");
 const readerToolbar = document.getElementById("reader-dialog-toolbar");
 const readerBody = document.getElementById("reader-dialog-body");
 const readerFoot = document.getElementById("reader-dialog-foot");
@@ -602,6 +603,7 @@ function renderDocumentBlocks(container, speakers, blocks, hasDialog, focusBlock
 function makeToggleViButton(bodyEl, dialogEl = null) {
   const syncLabel = (btn) => {
     const showing = state.showReaderVi;
+    btn.className = showing ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm";
     btn.setAttribute("aria-pressed", String(showing));
     btn.textContent = showing
       ? t("Ẩn bản dịch", "Hide Vietnamese")
@@ -609,7 +611,7 @@ function makeToggleViButton(bodyEl, dialogEl = null) {
   };
   const btn = h("button", {
     type: "button",
-    class: "btn btn-primary btn-sm",
+    class: state.showReaderVi ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm",
     onClick: () => {
       state.showReaderVi = !state.showReaderVi;
       writeStorage("mb-reader-show-vi", state.showReaderVi ? "true" : "false");
@@ -626,6 +628,10 @@ function makeToggleViButton(bodyEl, dialogEl = null) {
 async function openDocumentReader(archive, docId, focusBlock = null) {
   readerMeta.textContent = archive === "munger" ? "Charlie Munger Archive" : "Warren Buffett Archive";
   readerTitle.textContent = t("Đang tải văn bản…", "Loading document…");
+  if (readerSubtitle) {
+    readerSubtitle.textContent = "";
+    readerSubtitle.hidden = true;
+  }
   readerToolbar.replaceChildren();
   readerDialog.classList.remove("is-bilingual");
   readerBody.classList.remove("is-parallel", "hide-translation", "only-principal");
@@ -638,13 +644,20 @@ async function openDocumentReader(archive, docId, focusBlock = null) {
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     const { meta, speakers, blocks, blocks_vi: blocksVi, translation } = data;
-    const displayTitle = meta.title_vi && state.lang !== "en"
-      ? (state.lang === "both" ? `${meta.title_vi} — ${meta.title || docId}` : meta.title_vi)
-      : (meta.title || docId);
+    const displayTitle = meta.title_vi && state.lang !== "en" ? meta.title_vi : (meta.title || docId);
     saveLastRead({ archive, id: docId, title: meta.title_vi || meta.title || docId, date: meta.date || meta.year || "", words: meta.words || 0 });
 
     readerMeta.textContent = `${archive === "munger" ? "Charlie Munger" : "Warren Buffett"} · ${meta.date || meta.year || ""} · ${nf(meta.words)} ${t("từ", "words")}`;
     readerTitle.textContent = displayTitle;
+    if (readerSubtitle) {
+      if (meta.title_vi && state.lang === "both" && meta.title && meta.title !== meta.title_vi) {
+        readerSubtitle.textContent = meta.title;
+        readerSubtitle.hidden = false;
+      } else {
+        readerSubtitle.textContent = "";
+        readerSubtitle.hidden = true;
+      }
+    }
 
     const hasDialog = blocks.some((b) => Array.isArray(b) && b[1] >= 0);
     const hasOther = hasDialog && blocks.some((b) => Array.isArray(b) && !b[3] && b[0] === "p");
@@ -673,10 +686,10 @@ async function openDocumentReader(archive, docId, focusBlock = null) {
       readerToolbar.appendChild(toggleBtn);
     }
     if (meta.section_name || meta.section) {
-      readerToolbar.appendChild(h("span", { class: "badge badge-neutral" }, meta.section_name || meta.section));
+      readerToolbar.appendChild(h("span", { class: "badge badge-neutral dialog-meta-pill" }, meta.section_name || meta.section));
     }
     if (meta.text_type) {
-      readerToolbar.appendChild(h("span", { class: "badge badge-gold" }, meta.text_type));
+      readerToolbar.appendChild(h("span", { class: "badge badge-gold dialog-meta-pill" }, meta.text_type));
     }
 
     const footParts = [];
@@ -688,7 +701,7 @@ async function openDocumentReader(archive, docId, focusBlock = null) {
     readerFoot.replaceChildren(...footParts);
 
     if (focusBlock !== null) {
-      requestAnimationFrame(() => document.getElementById(`rd-b${focusBlock}`)?.scrollIntoView({ block: "center" }));
+      requestAnimationFrame(() => document.getElementById(`rd-b${focusBlock}`)?.scrollIntoView({ block: "start" }));
     } else {
       readerBody.scrollTop = 0;
     }
@@ -832,6 +845,20 @@ function quoteCard(q) {
 function rawCitationCard(c) {
   const isM = c.archive === "munger";
   const avatar = isM ? "./assets/munger-engraving-face.webp" : "./assets/buffett-engraving-face.webp";
+  const titleShow = state.lang === "en" ? c.doc_title : (c.doc_title_vi || c.doc_title);
+  const body = [];
+  if (c.text_vi) {
+    if (state.lang === "vi") {
+      body.push(h("p", { class: "quote-text-vi", lang: "vi" }, `“${c.text_vi}”`));
+    } else if (state.lang === "en") {
+      body.push(h("p", { class: "quote-text-vi", lang: "en" }, `“${c.text}”`));
+    } else {
+      body.push(h("p", { class: "quote-text-vi", lang: "vi" }, `“${c.text_vi}”`));
+      body.push(h("p", { class: "quote-text-en", lang: "en" }, `“${c.text}”`));
+    }
+  } else {
+    body.push(h("p", { class: "quote-text-en", lang: "en" }, `“${c.text}”`));
+  }
   return h(
     "article",
     { class: `quote-card ${isM ? "is-munger" : "is-buffett"}` },
@@ -839,10 +866,10 @@ function rawCitationCard(c) {
       h("img", { src: avatar, alt: "", class: "quote-avatar", width: "40", height: "40" }),
       h("div", {},
         h("div", { class: "quote-who" }, c.speaker || (isM ? "Charlie Munger" : "Warren Buffett")),
-        h("div", { class: "quote-source" }, formatTitleWithYear(c.doc_title, c.year))
+        h("div", { class: "quote-source" }, formatTitleWithYear(titleShow, c.year))
       )
     ),
-    h("p", { class: "quote-text-en", lang: "en" }, `“${c.text}”`),
+    ...body,
     h("div", { class: "quote-actions" },
       h("button", {
         type: "button",
@@ -1388,7 +1415,7 @@ function buildModelDetailContent(it) {
         if (!resp.ok) throw new Error();
         const data = await resp.json();
         moreContainer.replaceChildren(
-          h("p", { class: "muted text-xs tabular" }, `${t("Hiển thị", "Showing")} ${data.results.length} / ${nf(data.total)} ${t("đoạn trích tiếng Anh gốc", "original passages")}`),
+          h("p", { class: "muted text-xs tabular" }, `${t("Hiển thị", "Showing")} ${data.results.length} / ${nf(data.total)} ${t("đoạn trích song ngữ từ kho lưu trữ", "bilingual passages from the archive")}`),
           h("div", { class: "quote-grid" }, ...data.results.map((r) => rawCitationCard(r)))
         );
         loadMoreBtn.hidden = true;
@@ -1397,7 +1424,7 @@ function buildModelDetailContent(it) {
         loadMoreBtn.textContent = t("Thử tải lại trích dẫn gốc", "Retry");
       }
     },
-  }, svgIcon("book", 14), t(`Tải thêm từ ${nf(it.passage_count)} đoạn trích gốc (EN)`, `Load from ${nf(it.passage_count)} passages`));
+  }, svgIcon("book", 14), t(`Tải thêm từ ${nf(it.passage_count)} đoạn trích song ngữ`, `Load from ${nf(it.passage_count)} bilingual passages`));
 
   const appsVi = it.life_application_vi || [];
   const appsEn = it.life_application_en || [];
@@ -2038,8 +2065,8 @@ function renderLibrary() {
     h("div", { class: "canvas" },
       h("div", { class: "page-header" },
         h("p", { class: "page-kicker" }, t("Kho lưu trữ nguyên bản 1951–2026", "Original Archive 1951–2026")),
-        h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, t("Thư viện 1.090 Văn bản gốc (EN)", "Original 1,090-Document Library")),
-        h("p", { class: "page-sub" }, t("Đọc trực tiếp toàn bộ thư cổ đông Berkshire, phiên họp Wesco & Daily Journal, bài phát biểu và phỏng vấn trong trình đọc tách đôi tối giản.", "Read letters, meetings, speeches, and interviews side by side with the archive browser."))
+        h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, t("Thư viện 1.090 Văn bản Song ngữ Anh–Việt", "1,090-Document Bilingual Library")),
+        h("p", { class: "page-sub" }, t("Toàn bộ 1.090 thư cổ đông Berkshire, phiên họp Wesco & Daily Journal, bài phát biểu và phỏng vấn đã được dịch 100% sang tiếng Việt — đọc song song Anh–Việt và bật/tắt bản dịch linh hoạt.", "All 1,090 Berkshire letters, Wesco & Daily Journal meetings, speeches, and interviews fully translated for parallel VI–EN reading."))
       ),
       pillsWrap,
       h("div", { class: "filter-bar" },

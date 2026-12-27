@@ -515,29 +515,31 @@ async function handleSearch(db, url) {
       .all(),
   ]);
 
+  const rawResults = (rowsRes.results || []).map((r) => ({
+    archive: r.archive,
+    doc_id: r.doc_id,
+    block_index: r.block_index,
+    speaker: r.speaker,
+    is_principal: Boolean(r.is_principal),
+    text: r.text,
+    scene: r.scene || "",
+    score: r.score,
+    doc_title: r.doc_title,
+    date: r.date,
+    year: r.year,
+    section: r.section,
+    text_type: r.text_type,
+    source_url: r.source_url,
+    idea_slugs: safeParseJsonArray(r.idea_slugs_json),
+  }));
+
   return {
     query: q,
     ftsQuery,
     total: Number(countRes?.cnt || 0),
     limit,
     offset,
-    results: (rowsRes.results || []).map((r) => ({
-      archive: r.archive,
-      doc_id: r.doc_id,
-      block_index: r.block_index,
-      speaker: r.speaker,
-      is_principal: Boolean(r.is_principal),
-      text: r.text,
-      scene: r.scene || "",
-      score: r.score,
-      doc_title: r.doc_title,
-      date: r.date,
-      year: r.year,
-      section: r.section,
-      text_type: r.text_type,
-      source_url: r.source_url,
-      idea_slugs: safeParseJsonArray(r.idea_slugs_json),
-    })),
+    results: await enrichPassagesWithVi(db, rawResults),
   };
 }
 
@@ -656,6 +658,74 @@ async function handleDocument(db, archive, id) {
   };
 }
 
+function extractPassageVi(blocks, blocksVi, blockIndex, passageText) {
+  if (!Array.isArray(blocks) || !Array.isArray(blocksVi)) return null;
+  if (!Number.isInteger(blockIndex) || blockIndex < 0 || blockIndex >= blocks.length) return null;
+  const normTarget = String(passageText || "").replace(/\s+/g, " ").trim();
+  const accEn = [];
+  const accVi = [];
+  for (let j = blockIndex; j < blocks.length && j - blockIndex < 15; j += 1) {
+    const blk = blocks[j];
+    const enPart = Array.isArray(blk) && blk.length > 2 ? String(blk[2] || "").replace(/\s+/g, " ").trim() : "";
+    if (enPart) {
+      accEn.push(enPart);
+      if (typeof blocksVi[j] === "string" && blocksVi[j].trim()) {
+        accVi.push(blocksVi[j].trim());
+      }
+    }
+    const joined = accEn.join(" ");
+    if (joined === normTarget || joined.length >= Math.max(1, normTarget.length - 2)) break;
+  }
+  return accVi.length ? accVi.join(" ") : null;
+}
+
+async function enrichPassagesWithVi(db, rows) {
+  if (!Array.isArray(rows) || !rows.length) return rows;
+  const uniqueDocs = new Map();
+  for (const r of rows) {
+    if (!VALID_ARCHIVES.has(r?.archive) || !SAFE_ID_RE.test(r?.doc_id || "")) continue;
+    const key = `${r.archive}:${r.doc_id}`;
+    if (!uniqueDocs.has(key)) uniqueDocs.set(key, { archive: r.archive, docId: r.doc_id });
+  }
+
+  const docData = new Map();
+  await Promise.all(
+    [...uniqueDocs.entries()].map(async ([key, { archive, docId }]) => {
+      const [metaVi, enChunksRes, viChunksRes] = await Promise.all([
+        db
+          .prepare("SELECT title_vi FROM doc_meta_vi WHERE archive = ? AND doc_id = ?")
+          .bind(archive, docId)
+          .first()
+          .catch(() => null),
+        db
+          .prepare("SELECT chunk FROM doc_chunks WHERE archive = ? AND doc_id = ? ORDER BY chunk_idx ASC")
+          .bind(archive, docId)
+          .all()
+          .catch(() => ({ results: [] })),
+        db
+          .prepare("SELECT chunk FROM doc_chunks_vi WHERE archive = ? AND doc_id = ? ORDER BY chunk_idx ASC")
+          .bind(archive, docId)
+          .all()
+          .catch(() => ({ results: [] })),
+      ]);
+      const enRows = enChunksRes?.results || [];
+      const viRows = viChunksRes?.results || [];
+      const blocks = enRows.length ? safeParseJsonArray(enRows.map((x) => x.chunk).join("")) : null;
+      const blocksVi = viRows.length ? safeParseJsonArray(viRows.map((x) => x.chunk).join("")) : null;
+      docData.set(key, { titleVi: metaVi?.title_vi || null, blocks, blocksVi });
+    })
+  );
+
+  return rows.map((r) => {
+    const entry = docData.get(`${r.archive}:${r.doc_id}`);
+    return {
+      ...r,
+      doc_title_vi: entry?.titleVi || null,
+      text_vi: entry ? extractPassageVi(entry.blocks, entry.blocksVi, Number(r.block_index), r.text) : null,
+    };
+  });
+}
+
 async function handleTaggedPassages(db, column, archive, slug, url) {
   if (!VALID_ARCHIVES.has(archive) || !SAFE_ID_RE.test(slug || "")) return null;
   const limit = Math.min(Math.max(1, Number.parseInt(url.searchParams.get("limit") || "18", 10) || 18), 50);
@@ -685,27 +755,29 @@ async function handleTaggedPassages(db, column, archive, slug, url) {
       .all(),
   ]);
 
+  const filtered = (rowsRes.results || [])
+    .filter((r) => safeParseJsonArray(r.tag_json).includes(slug))
+    .map((r) => ({
+      archive: r.archive,
+      doc_id: r.doc_id,
+      block_index: r.block_index,
+      speaker: r.speaker,
+      text: r.text,
+      scene: r.scene || "",
+      score: r.score,
+      doc_title: r.doc_title,
+      date: r.date,
+      year: r.year,
+      section: r.section,
+      text_type: r.text_type,
+      source_url: r.source_url,
+    }));
+
   return {
     archive,
     slug,
     total: Number(countRes?.cnt || 0),
-    results: (rowsRes.results || [])
-      .filter((r) => safeParseJsonArray(r.tag_json).includes(slug))
-      .map((r) => ({
-        archive: r.archive,
-        doc_id: r.doc_id,
-        block_index: r.block_index,
-        speaker: r.speaker,
-        text: r.text,
-        scene: r.scene || "",
-        score: r.score,
-        doc_title: r.doc_title,
-        date: r.date,
-        year: r.year,
-        section: r.section,
-        text_type: r.text_type,
-        source_url: r.source_url,
-      })),
+    results: await enrichPassagesWithVi(db, filtered),
   };
 }
 
@@ -868,9 +940,15 @@ async function smartBilingualAnswer(db, question, lang) {
     fetchByArch("munger"),
     fetchByArch("buffett"),
   ]);
-  let archiveHits = [...mungerCitations, ...buffettCitations];
+  let archiveHits = [];
 
-  if (!archiveHits.length && buildSafeFtsQuery(qRaw)) {
+  if (mungerCitations.length || buffettCitations.length) {
+    const enrichedAll = await enrichPassagesWithVi(db, [...mungerCitations, ...buffettCitations]);
+    const mLen = mungerCitations.length;
+    mungerCitations = enrichedAll.slice(0, mLen);
+    buffettCitations = enrichedAll.slice(mLen);
+    archiveHits = enrichedAll;
+  } else if (buildSafeFtsQuery(qRaw)) {
     const fallbackRes = await handleSearch(
       db,
       new URL(`https://local/?q=${encodeURIComponent(qRaw)}&limit=8`)
@@ -1280,10 +1358,17 @@ export default {
       const assetResp = await env.ASSETS.fetch(request);
       if (assetResp.status === 404 && !pathname.includes(".")) {
         const indexResp = await env.ASSETS.fetch(new Request(new URL("/index.html", url), request));
-        return withSecurityHeaders(indexResp, false, true);
+        const fallbackResp = withSecurityHeaders(indexResp, false, true);
+        if (fallbackResp.status === 200) {
+          fallbackResp.headers.set("Cache-Control", "no-cache");
+        }
+        return fallbackResp;
       }
-      const wrappedResp = withSecurityHeaders(assetResp, false, pathname === "/" || pathname.endsWith(".html"));
-      if (pathname.startsWith("/assets/") && wrappedResp.status === 200) {
+      const isHtmlPath = pathname === "/" || pathname.endsWith(".html");
+      const wrappedResp = withSecurityHeaders(assetResp, false, isHtmlPath);
+      if (isHtmlPath && wrappedResp.status === 200) {
+        wrappedResp.headers.set("Cache-Control", "no-cache");
+      } else if (pathname.startsWith("/assets/") && wrappedResp.status === 200) {
         wrappedResp.headers.set("Cache-Control", "public, max-age=86400");
       }
       return wrappedResp;
