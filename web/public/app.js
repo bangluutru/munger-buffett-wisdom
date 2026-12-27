@@ -144,67 +144,70 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
-// Crisp inline SVG icon registry (CSP-clean, no icon font CDN)
-const ICON_PATHS = {
-  refresh: [
-    ["path", { d: "M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" }],
-    ["path", { d: "M3 3v5h5" }],
-    ["path", { d: "M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" }],
-    ["path", { d: "M16 16h5v5" }],
-  ],
-  book: [
-    ["path", { d: "M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" }],
-    ["path", { d: "M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" }],
-  ],
-  chat: [
-    ["path", { d: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" }],
-  ],
-  expand: [
-    ["path", { d: "M15 3h6v6" }],
-    ["path", { d: "M9 21H3v-6" }],
-    ["path", { d: "M21 3l-7 7" }],
-    ["path", { d: "M3 21l7-7" }],
-  ],
-  arrowRight: [
-    ["path", { d: "M5 12h14" }],
-    ["path", { d: "m12 5 7 7-7 7" }],
-  ],
-  arrowLeft: [
-    ["path", { d: "M19 12H5" }],
-    ["path", { d: "m12 19-7-7 7-7" }],
-  ],
-  alert: [
-    ["path", { d: "m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" }],
-    ["path", { d: "M12 9v4" }],
-    ["path", { d: "M12 17h.01" }],
-  ],
-  sparkles: [
-    ["path", { d: "M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3Z" }],
-  ],
-  search: [
-    ["circle", { cx: "11", cy: "11", r: "8" }],
-    ["path", { d: "m21 21-4.3-4.3" }],
-  ],
+// Bespoke Engraving Mask Icon helpers (zero inline SVG paths, zero emoticons, zero inline style)
+const PILLAR_ICON_MAP = {
+  "thinking-decisions": "pillar-thinking",
+  "psychology-biases": "pillar-psychology",
+  "value-investing": "pillar-investing",
+  "business-moats": "pillar-moats",
+  "leadership-character": "pillar-leadership",
+  "life-happiness": "pillar-life",
+  "macro-society": "pillar-macro",
 };
 
+const PLAYBOOK_ICON_MAP = {
+  "avoid-big-mistakes": "pb-mistakes",
+  "personal-finance-investing": "pb-finance",
+  "evaluate-business-career": "pb-career",
+  "spot-psychology-traps": "pb-traps",
+  "lifelong-learning-reading": "pb-learning",
+  "calm-wealth-and-life": "pb-inner",
+};
+
+const ICON_ALIASES = {
+  book: "nav-home",
+  chat: "nav-ask",
+  refresh: "ui-refresh",
+  expand: "ui-expand",
+  alert: "emblem-trap",
+  sparkles: "emblem-spark",
+  search: "ui-search",
+  arrowRight: "arrow-right",
+  arrowLeft: "arrow-left",
+  external: "external",
+};
+
+function engravedIcon(name, sizeClass = "engraved-icon-sm") {
+  const resolved = ICON_ALIASES[name] || name;
+  return h("span", {
+    class: `engraved-icon ${sizeClass}`,
+    dataset: { icon: resolved },
+    "aria-hidden": "true",
+  });
+}
+
+function emblemPlate(name, variantClass = "") {
+  const resolved = ICON_ALIASES[name] || name;
+  return h(
+    "span",
+    { class: `emblem-plate${variantClass ? ` ${variantClass}` : ""}`, "aria-hidden": "true" },
+    engravedIcon(resolved, "engraved-icon-plate")
+  );
+}
+
+function pillarIconName(pillar) {
+  if (!pillar) return "pillar-thinking";
+  return PILLAR_ICON_MAP[pillar.id] || (typeof pillar.icon === "string" && pillar.icon.startsWith("pillar-") ? pillar.icon : "pillar-thinking");
+}
+
+function playbookIconName(pb) {
+  if (!pb) return "pb-mistakes";
+  return PLAYBOOK_ICON_MAP[pb.id] || (typeof pb.icon === "string" && pb.icon.startsWith("pb-") ? pb.icon : "pb-mistakes");
+}
+
 function svgIcon(name, size = 16) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.9");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  for (const [tag, attrs] of ICON_PATHS[name] || []) {
-    const node = document.createElementNS(ns, tag);
-    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
-    svg.appendChild(node);
-  }
-  return svg;
+  const cls = size <= 14 ? "engraved-icon-xs" : size >= 20 ? "engraved-icon-nav" : "engraved-icon-sm";
+  return engravedIcon(name, cls);
 }
 
 // Safe Markdown renderer for AI answers
@@ -421,7 +424,10 @@ function updateShell(navSection) {
           href: `#/pillars/${p.id}`,
           class: `sidebar-ctx-link${state.activePillarId === p.id && navSection === "pillars" ? " is-active" : ""}`,
         },
-        h("span", { class: "sidebar-ctx-text" }, `${p.icon} ${t(p.name_vi, p.name_en)}`),
+        h("span", { class: "sidebar-ctx-label" },
+          engravedIcon(pillarIconName(p), "engraved-icon-sm"),
+          h("span", { class: "sidebar-ctx-text" }, t(p.name_vi, p.name_en))
+        ),
         h("span", { class: "sidebar-ctx-count" }, String(p.idea_count))
         )
       )
@@ -567,7 +573,7 @@ async function openDocumentReader(archive, docId, focusBlock = null) {
     if (meta.source) footParts.push(h("span", {}, `${t("Nguồn", "Source")}: ${meta.source}`));
     const srcHref = safeUrl(meta.source_url);
     if (srcHref) {
-      footParts.push(h("a", { href: srcHref, target: "_blank", rel: "noopener noreferrer", class: "accent-link" }, t("Mở liên kết nguồn gốc ↗", "Open original source ↗")));
+      footParts.push(h("a", { href: srcHref, target: "_blank", rel: "noopener noreferrer", class: "accent-link inline-icon-link" }, t("Mở liên kết nguồn gốc", "Open original source"), engravedIcon("external", "engraved-icon-xs")));
     }
     readerFoot.replaceChildren(...footParts);
 
@@ -656,14 +662,14 @@ function modelCard(it) {
     h("div", { class: "badges" },
       speakerBadge(it.archive),
       it.is_model ? h("span", { class: "badge badge-gold" }, t("Mô hình tư duy", "Mental Model")) : h("span", { class: "badge badge-neutral" }, t("Chủ đề", "Theme")),
-      pillar ? h("span", { class: "badge badge-neutral" }, `${pillar.icon} ${t(pillar.name_vi, pillar.name_en)}`) : null
+      pillar ? h("span", { class: "badge badge-neutral inline-icon-link" }, engravedIcon(pillarIconName(pillar), "engraved-icon-xs"), t(pillar.name_vi, pillar.name_en)) : null
     ),
     h("h3", { class: "card-title" }, t(it.name_vi, it.name_en)),
     state.lang === "both" ? h("p", { class: "card-subtitle", lang: "en" }, it.name_en) : null,
     h("p", { class: "card-desc" }, t(it.simple_explainer_vi || it.desc_vi, it.simple_explainer_en || it.desc_en)),
     h("div", { class: "card-foot" },
       h("span", { class: "tabular" }, `${nf(it.passage_count)} ${t("đoạn trích", "passages")}`),
-      h("span", { class: "accent-cta" }, t("Đọc mô hình →", "Learn →"))
+      h("span", { class: "accent-cta inline-icon-link" }, t("Đọc mô hình", "Learn"), engravedIcon("arrow-right", "engraved-icon-xs"))
     )
   );
 }
@@ -734,7 +740,7 @@ function rawCitationCard(c) {
         onClick: () => openDocumentReader(c.archive, c.doc_id, c.block_index),
       }, svgIcon("book", 14), t("Mở bài viết gốc", "Open document")),
       c.source_url && safeUrl(c.source_url)
-        ? h("a", { href: safeUrl(c.source_url), target: "_blank", rel: "noopener noreferrer", class: "muted ext-link-sm" }, t("Nguồn ngoài ↗", "External ↗"))
+        ? h("a", { href: safeUrl(c.source_url), target: "_blank", rel: "noopener noreferrer", class: "muted ext-link-sm inline-icon-link" }, t("Nguồn ngoài", "External"), engravedIcon("external", "engraved-icon-xs"))
         : null
     )
   );
@@ -747,9 +753,12 @@ function playbookCard(pb, { asButton = false, selected = false, onClick = null }
   const pct = total ? Math.round((done / total) * 100) : 0;
 
   const inner = [
-    h("div", { class: "badges" },
-      h("span", { class: "badge badge-gold mono" }, `${pb.read_minutes} ${t("phút", "min")}`),
-      h("span", { class: "badge badge-neutral" }, `${(pb.steps || []).length} ${t("bước", "steps")}`)
+    h("div", { class: "toolbar-inline" },
+      emblemPlate(playbookIconName(pb), "emblem-plate-gold"),
+      h("div", { class: "badges" },
+        h("span", { class: "badge badge-gold mono" }, `${pb.read_minutes} ${t("phút", "min")}`),
+        h("span", { class: "badge badge-neutral" }, `${(pb.steps || []).length} ${t("bước", "steps")}`)
+      )
     ),
     h("h3", { class: "card-title" }, t(pb.title_vi, pb.title_en)),
     h("p", { class: "card-desc" }, t(pb.subtitle_vi, pb.subtitle_en)),
@@ -918,7 +927,7 @@ function renderHome() {
             h("p", { class: "page-kicker" }, t("Góc đọc sách song ngữ", "Daily Bilingual Reading")),
             h("h2", { class: "section-title" }, t("Trang sách hôm nay", "Today's Reading Page"))
           ),
-          h("a", { href: "#/ask", class: "section-link" }, t("Hỏi đáp cùng hai ông →", "Open Omaha Chat →"))
+          h("a", { href: "#/ask", class: "section-link inline-icon-link" }, t("Hỏi đáp cùng hai ông", "Open Omaha Chat"), engravedIcon("arrow-right", "engraved-icon-xs"))
         ),
         dailyContainer
       ),
@@ -929,16 +938,19 @@ function renderHome() {
             h("p", { class: "page-kicker" }, t("Mục lục 7 chương", "7 Chapters")),
             h("h2", { class: "section-title" }, t("7 Trụ cột Tri thức", "7 Wisdom Pillars"))
           ),
-          h("a", { href: "#/pillars", class: "section-link" }, t("Mở toàn bộ 153 mô hình →", "Browse all 153 →"))
+          h("a", { href: "#/pillars", class: "section-link inline-icon-link" }, t("Mở toàn bộ 153 mô hình", "Browse all 153"), engravedIcon("arrow-right", "engraved-icon-xs"))
         ),
         h("div", { class: "chapter-grid" },
           ...k.pillars.map((p, idx) =>
             h("a", { href: `#/pillars/${p.id}`, class: "chapter-card" },
               h("div", { class: "chapter-top" },
-                h("span", { class: "chapter-roman" }, `${t("CHƯƠNG", "CH.")} ${ROMAN[idx] || idx + 1}`),
-                h("span", { class: "badge badge-neutral mono" }, `${p.idea_count} ${t("mô hình", "items")}`)
+                emblemPlate(pillarIconName(p), idx % 2 === 1 ? "emblem-plate-munger" : ""),
+                h("div", { class: "chapter-top-right" },
+                  h("span", { class: "chapter-roman" }, `${t("CHƯƠNG", "CH.")} ${ROMAN[idx] || idx + 1}`),
+                  h("span", { class: "badge badge-neutral mono" }, `${p.idea_count}`)
+                )
               ),
-              h("h3", { class: "chapter-name" }, `${p.icon} ${t(p.name_vi, p.name_en)}`),
+              h("h3", { class: "chapter-name" }, t(p.name_vi, p.name_en)),
               state.lang === "both" ? h("p", { class: "card-subtitle", lang: "en" }, p.name_en) : null,
               h("p", { class: "card-desc" }, t(p.tagline_vi, p.tagline_en))
             )
@@ -949,7 +961,7 @@ function renderHome() {
       h("section", { class: "page-section" },
         h("div", { class: "section-head" },
           h("h2", { class: "section-title" }, t("6 Hành trình Áp dụng vào Đời sống", "6 Practical Life Playbooks")),
-          h("a", { href: "#/playbooks", class: "section-link" }, t("Xem tất cả hành trình →", "Open all playbooks →"))
+          h("a", { href: "#/playbooks", class: "section-link inline-icon-link" }, t("Xem tất cả hành trình", "Open all playbooks"), engravedIcon("arrow-right", "engraved-icon-xs"))
         ),
         h("div", { class: "playbook-grid" }, ...k.playbooks.map((pb) => playbookCard(pb)))
       ),
@@ -957,7 +969,7 @@ function renderHome() {
       h("section", { class: "page-section" },
         h("div", { class: "section-head" },
           h("h2", { class: "section-title" }, t("Mô hình Tư duy Nên đọc trước", "Essential Mental Models")),
-          h("a", { href: "#/pillars", class: "section-link" }, t("Khám phá toàn bộ →", "Explore all →"))
+          h("a", { href: "#/pillars", class: "section-link inline-icon-link" }, t("Khám phá toàn bộ", "Explore all"), engravedIcon("arrow-right", "engraved-icon-xs"))
         ),
         h("div", { class: "model-grid" }, ...spotlightModels.map((m) => modelCard(m)))
       )
@@ -1107,8 +1119,13 @@ function renderAsk(initialQuery = "") {
   appEl.replaceChildren(
     h("div", { class: "canvas-reading" },
       h("div", { class: "page-header" },
-        h("p", { class: "page-kicker" }, t("Phòng đối thoại Omaha", "Omaha Dialogue Room")),
-        h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, t("Trò chuyện cùng Munger & Buffett", "Chat with Munger & Buffett")),
+        h("div", { class: "heading-with-emblem" },
+          emblemPlate("emblem-salon", "emblem-plate-lg"),
+          h("div", {},
+            h("p", { class: "page-kicker" }, t("Phòng đối thoại Omaha", "Omaha Dialogue Room")),
+            h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, t("Trò chuyện cùng Munger & Buffett", "Chat with Munger & Buffett"))
+          )
+        ),
         h("p", { class: "page-sub" }, t("Đặt câu hỏi bằng tiếng Việt hoặc tiếng Anh để đối chiếu song song hai bộ óc vĩ đại nhất thế kỷ 20 và rút ra bước hành động cụ thể.", "Compare two great minds side by side and get practical steps grounded in original documents."))
       ),
       tablist,
@@ -1137,7 +1154,7 @@ function paintChatResponse(container, data) {
     renderSafeMarkdownInto(aiBody, data.aiAnswer);
     container.appendChild(
       h("section", { class: "ai-answer-box" },
-        h("p", { class: "page-kicker" }, svgIcon("sparkles", 14), ` Gemini RAG · ${data.aiModel || ""}`),
+        h("p", { class: "page-kicker inline-icon-heading" }, engravedIcon("emblem-spark", "engraved-icon-sm"), ` Gemini RAG · ${data.aiModel || ""}`),
         aiBody
       )
     );
@@ -1280,7 +1297,7 @@ function buildModelDetailContent(it) {
       h("div", { class: "badges" },
         speakerBadge(it.archive),
         h("span", { class: "badge badge-gold" }, it.is_model ? t("Mô hình tư duy", "Mental Model") : t("Chủ đề", "Theme")),
-        pillar ? h("span", { class: "badge badge-neutral" }, `${pillar.icon} ${t(pillar.name_vi, pillar.name_en)}`) : null,
+        pillar ? h("span", { class: "badge badge-neutral inline-icon-link" }, engravedIcon(pillarIconName(pillar), "engraved-icon-xs"), t(pillar.name_vi, pillar.name_en)) : null,
         h("span", { class: "badge badge-neutral mono" }, `${nf(it.passage_count)}`)
       ),
       h("h2", { class: "page-title" }, t(it.name_vi, it.name_en)),
@@ -1308,7 +1325,7 @@ function buildModelDetailContent(it) {
       )
     ),
     h("section", { class: "callout callout-trap" },
-      h("h3", {}, svgIcon("alert", 16), ` ${t("Cái bẫy thường gặp", "Common Trap")}`),
+      h("h3", { class: "inline-icon-heading" }, engravedIcon("emblem-trap", "engraved-icon-md"), t("Cái bẫy thường gặp", "Common Trap")),
       renderBilingualText(it.common_trap_vi, it.common_trap_en)
     ),
     counterparts.length
@@ -1430,14 +1447,19 @@ function renderPillars(selectedPillar = "", selectedModelKey = "") {
   appEl.replaceChildren(
     h("div", { class: "canvas" },
       h("div", { class: "page-header" },
-        h("p", { class: "page-kicker" }, t("Mạng lưới mô hình tư duy", "Mental Model Latticework")),
-        h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, pObj ? `${pObj.icon} ${t(pObj.name_vi, pObj.name_en)}` : t("7 Trụ cột & 153 Mô hình Tư duy", "7 Pillars & 153 Mental Models")),
+        h("div", { class: "heading-with-emblem" },
+          pObj ? emblemPlate(pillarIconName(pObj), "emblem-plate-lg") : null,
+          h("div", {},
+            h("p", { class: "page-kicker" }, t("Mạng lưới mô hình tư duy", "Mental Model Latticework")),
+            h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, pObj ? t(pObj.name_vi, pObj.name_en) : t("7 Trụ cột & 153 Mô hình Tư duy", "7 Pillars & 153 Mental Models"))
+          )
+        ),
         h("p", { class: "page-sub" }, pObj ? t(pObj.description_vi, pObj.description_en) : t("Chọn một trụ cột và mô hình bên trái để đọc giải thích 10 giây, cái bẫy thường gặp và 3 bước áp dụng thực tế ngay bên phải.", "Browse models on the left and read concise explainers, traps, and applications on the right."))
       ),
       h("div", { class: "starter-chips chips-top" },
         h("a", { href: "#/pillars", class: `chip${!selectedPillar ? " chip-active" : ""}` }, `${t("Tất cả", "All")} (${k.ideas.length})`),
         ...k.pillars.map((p) =>
-          h("a", { href: `#/pillars/${p.id}`, class: `chip${selectedPillar === p.id ? " chip-active" : ""}` }, `${p.icon} ${t(p.name_vi, p.name_en)} (${p.idea_count})`)
+          h("a", { href: `#/pillars/${p.id}`, class: `chip${selectedPillar === p.id ? " chip-active" : ""}` }, engravedIcon(pillarIconName(p), "engraved-icon-xs"), `${t(p.name_vi, p.name_en)} (${p.idea_count})`)
         )
       ),
       h("div", { class: "filter-bar" }, h("label", { for: "pillar-search", class: "visually-hidden" }, t("Tìm mô hình", "Filter models")), searchField, archSel, kindSel, countEl),
@@ -1483,11 +1505,16 @@ function buildPlaybookDetailContent(pb) {
 
   return h("div", { class: "stack-md" },
     h("div", { class: "stack-sm" },
-      h("div", { class: "badges" },
-        h("span", { class: "badge badge-gold mono" }, `${pb.read_minutes} ${t("phút đọc", "min read")}`),
-        h("span", { class: "badge badge-neutral" }, t(pb.audience_vi, pb.audience_en))
+      h("div", { class: "heading-with-emblem" },
+        emblemPlate(playbookIconName(pb), "emblem-plate-gold emblem-plate-lg"),
+        h("div", {},
+          h("div", { class: "badges mb-xs" },
+            h("span", { class: "badge badge-gold mono" }, `${pb.read_minutes} ${t("phút đọc", "min read")}`),
+            h("span", { class: "badge badge-neutral" }, t(pb.audience_vi, pb.audience_en))
+          ),
+          h("h2", { class: "page-title" }, t(pb.title_vi, pb.title_en))
+        )
       ),
-      h("h2", { class: "page-title" }, t(pb.title_vi, pb.title_en)),
       h("p", { class: "muted" }, t(pb.subtitle_vi, pb.subtitle_en))
     ),
     h("section", { class: "stack-sm" },
@@ -1638,7 +1665,7 @@ function renderGlossary() {
               h("p", { class: "card-desc" }, t(p.desc_vi, p.desc_en)),
               h("div", { class: "card-foot" },
                 h("span", { class: "tabular" }, `${nf(p.passage_count)} ${t("lần nhắc", "mentions")}`),
-                h("span", { class: "accent-cta" }, t("Xem trích dẫn →", "View →"))
+                h("span", { class: "accent-cta inline-icon-link" }, t("Xem trích dẫn", "View"), engravedIcon("arrow-right", "engraved-icon-xs"))
               )
             )
           )
@@ -1825,7 +1852,7 @@ function renderLibrary() {
             h("div", { class: "detail-actions" }, ...toolbarItems)
           ),
           h("h2", { class: "page-title" }, meta.title || d.title),
-          srcHref ? h("a", { href: srcHref, target: "_blank", rel: "noopener noreferrer", class: "muted ext-link-sm" }, t("Liên kết nguồn gốc ↗", "Original source ↗")) : null
+          srcHref ? h("a", { href: srcHref, target: "_blank", rel: "noopener noreferrer", class: "muted ext-link-sm inline-icon-link" }, t("Liên kết nguồn gốc", "Original source"), engravedIcon("external", "engraved-icon-xs")) : null
         ),
         bodyEl
       );

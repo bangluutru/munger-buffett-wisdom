@@ -25,6 +25,25 @@ VALID_PILLARS = {
     "macro-society",
 }
 
+PILLAR_ICON_IDS = {
+    "thinking-decisions": "pillar-thinking",
+    "psychology-biases": "pillar-psychology",
+    "value-investing": "pillar-investing",
+    "business-moats": "pillar-moats",
+    "leadership-character": "pillar-leadership",
+    "life-happiness": "pillar-life",
+    "macro-society": "pillar-macro",
+}
+
+PLAYBOOK_ICON_IDS = {
+    "avoid-big-mistakes": "pb-mistakes",
+    "personal-finance-investing": "pb-finance",
+    "evaluate-business-career": "pb-career",
+    "spot-psychology-traps": "pb-traps",
+    "lifelong-learning-reading": "pb-learning",
+    "calm-wealth-and-life": "pb-inner",
+}
+
 SEMANTIC_COUNTERPARTS = [
     ("munger:moats", "buffett:economic-moats"),
     ("munger:scale", "buffett:scale-advantages"),
@@ -233,7 +252,10 @@ def main() -> int:
 
     # 6. Validate meta content
     valid_idea_keys = {it["key"] for it in ideas_out}
-    pillars = meta.get("pillars", [])
+    pillars = [
+        {**p, "icon": PILLAR_ICON_IDS.get(p["id"], "pillar-thinking")}
+        for p in meta.get("pillars", [])
+    ]
     if len(pillars) != 7 or {p["id"] for p in pillars} != VALID_PILLARS:
         errors.append(f"Expected exactly 7 pillars, got {[p.get('id') for p in pillars]}")
 
@@ -263,7 +285,11 @@ def main() -> int:
         for st in pb.get("steps", []):
             ik = [k for k in st.get("idea_keys", []) if k in valid_idea_keys]
             steps.append({**st, "idea_keys": ik})
-        playbooks.append({**pb, "steps": steps})
+        playbooks.append({
+            **pb,
+            "icon": PLAYBOOK_ICON_IDS.get(pb["id"], "pb-mistakes"),
+            "steps": steps,
+        })
     if len(playbooks) < 6:
         errors.append(f"Expected 6 playbooks, got {len(playbooks)}")
 

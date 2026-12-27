@@ -7,8 +7,63 @@
    - navbar (aria-current="page" non-color indicator, forced-colors)
    - dialog & tabs */
 
+@layer webkit-301609-fix {
+  /* Empty layer anchor; Safari workaround declared below. */
+}
+
+@keyframes webkit-301609 {}
+
+@supports ((-webkit-nbsp-mode: normal) or (-webkit-touch-callout: none) or (font: -apple-system-body)) and (content-visibility: auto) {
+  @layer webkit-301609-fix {
+    ::before, ::after {
+      animation: webkit-301609 0s;
+    }
+  }
+}
+
+@property --icon {
+  syntax: "*";
+  inherits: false;
+}
+
 :root {
   color-scheme: light dark;
+
+  /* Bespoke Engraving Mask Icon Tokens (CSS-driven icon engine, zero inline style) */
+  --icon-pillar-thinking: url("/assets/icons/pillar-thinking.webp");
+  --icon-pillar-psychology: url("/assets/icons/pillar-psychology.webp");
+  --icon-pillar-investing: url("/assets/icons/pillar-investing.webp");
+  --icon-pillar-moats: url("/assets/icons/pillar-moats.webp");
+  --icon-pillar-leadership: url("/assets/icons/pillar-leadership.webp");
+  --icon-pillar-life: url("/assets/icons/pillar-life.webp");
+  --icon-pillar-macro: url("/assets/icons/pillar-macro.webp");
+  --icon-emblem-salon: url("/assets/icons/emblem-salon.webp");
+  --icon-pb-mistakes: url("/assets/icons/pb-mistakes.webp");
+  --icon-pb-finance: url("/assets/icons/pb-finance.webp");
+  --icon-pb-career: url("/assets/icons/pb-career.webp");
+  --icon-pb-traps: url("/assets/icons/pb-traps.webp");
+  --icon-pb-learning: url("/assets/icons/pb-learning.webp");
+  --icon-pb-inner: url("/assets/icons/pb-inner.webp");
+  --icon-emblem-trap: url("/assets/icons/emblem-trap.webp");
+  --icon-emblem-spark: url("/assets/icons/emblem-spark.webp");
+
+  --icon-nav-home: url("/assets/icons/nav-home.webp");
+  --icon-nav-ask: url("/assets/icons/nav-ask.webp");
+  --icon-nav-pillars: url("/assets/icons/nav-pillars.webp");
+  --icon-nav-playbooks: url("/assets/icons/nav-playbooks.webp");
+  --icon-nav-glossary: url("/assets/icons/nav-glossary.webp");
+  --icon-nav-library: url("/assets/icons/nav-library.webp");
+  --icon-ui-search: url("/assets/icons/ui-search.webp");
+  --icon-ui-sun: url("/assets/icons/ui-sun.webp");
+  --icon-ui-moon: url("/assets/icons/ui-moon.webp");
+  --icon-ui-refresh: url("/assets/icons/ui-refresh.webp");
+  --icon-ui-expand: url("/assets/icons/ui-expand.webp");
+  --icon-ui-close: url("/assets/icons/ui-close.webp");
+
+  /* Calligraphic nib directional arrows (inline SVG masks, 0 extra requests) */
+  --icon-arrow-right: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3.5 12h15.5'/%3E%3Cpath d='M14 6.5c1.5 2.4 3.6 4.3 6 5.5-2.4 1.2-4.5 3.1-6 5.5'/%3E%3C/svg%3E");
+  --icon-arrow-left: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20.5 12H5'/%3E%3Cpath d='M10 6.5c-1.5 2.4-3.6 4.3-6 5.5 2.4 1.2 4.5 3.1 6 5.5'/%3E%3C/svg%3E");
+  --icon-external: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2.1' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6.5 17.5 17.5 6.5'/%3E%3Cpath d='M9.5 6c3.2.5 5.8.6 8 .5-.1 2.2 0 4.8.5 8'/%3E%3C/svg%3E");
 
   /* Light Tokens (Warm Cream Archival Paper) */
   --primary-light: #510B1C;
@@ -2158,3 +2213,138 @@ dialog#reader-dialog::backdrop {
   flex-wrap: wrap;
   gap: 0.55rem;
 }
+
+/* Engraved Mask Icon Engine (Modern Web Guidance `icons`) */
+.engraved-icon {
+  display: inline-block;
+  inline-size: var(--icon-size, 1.15rem);
+  block-size: var(--icon-size, 1.15rem);
+  background-color: currentColor;
+  mask-image: var(--icon);
+  mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
+  -webkit-mask-image: var(--icon);
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  -webkit-mask-size: contain;
+  vertical-align: calc(0.5cap - var(--icon-size, 1.15rem) / 2 - 0.02em);
+  flex: none;
+  pointer-events: none;
+  forced-color-adjust: none;
+}
+
+.engraved-icon-xs { --icon-size: 0.95rem; }
+.engraved-icon-sm { --icon-size: 1.12rem; }
+.engraved-icon-nav { --icon-size: 1.38rem; }
+.engraved-icon-md { --icon-size: 1.65rem; }
+.engraved-icon-plate { --icon-size: 74%; inline-size: 74%; block-size: 74%; }
+
+.emblem-plate {
+  display: inline-grid;
+  place-items: center;
+  inline-size: 2.85rem;
+  block-size: 2.85rem;
+  border-radius: var(--radius-md);
+  background: var(--surface-low);
+  border: 1px solid var(--outline-variant);
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.emblem-plate-munger {
+  background: var(--secondary-container);
+  color: var(--secondary);
+  border-color: transparent;
+}
+
+.emblem-plate-gold {
+  background: var(--tertiary-container);
+  color: var(--tertiary);
+  border-color: transparent;
+}
+
+.emblem-plate-lg {
+  inline-size: 3.4rem;
+  block-size: 3.4rem;
+  border-radius: var(--radius-md);
+}
+
+.heading-with-emblem {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+}
+
+.heading-with-emblem > div {
+  min-inline-size: 0;
+}
+
+.inline-icon-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.inline-icon-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+}
+
+.sidebar-ctx-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-inline-size: 0;
+}
+
+.chapter-top-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+@media (forced-colors: active) {
+  .emblem-plate {
+    border: 1px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+}
+
+/* Data-icon attribute bindings (keeps zero inline style attributes) */
+[data-icon="pillar-thinking"] { --icon: var(--icon-pillar-thinking); }
+[data-icon="pillar-psychology"] { --icon: var(--icon-pillar-psychology); }
+[data-icon="pillar-investing"] { --icon: var(--icon-pillar-investing); }
+[data-icon="pillar-moats"] { --icon: var(--icon-pillar-moats); }
+[data-icon="pillar-leadership"] { --icon: var(--icon-pillar-leadership); }
+[data-icon="pillar-life"] { --icon: var(--icon-pillar-life); }
+[data-icon="pillar-macro"] { --icon: var(--icon-pillar-macro); }
+[data-icon="emblem-salon"] { --icon: var(--icon-emblem-salon); }
+[data-icon="pb-mistakes"] { --icon: var(--icon-pb-mistakes); }
+[data-icon="pb-finance"] { --icon: var(--icon-pb-finance); }
+[data-icon="pb-career"] { --icon: var(--icon-pb-career); }
+[data-icon="pb-traps"] { --icon: var(--icon-pb-traps); }
+[data-icon="pb-learning"] { --icon: var(--icon-pb-learning); }
+[data-icon="pb-inner"] { --icon: var(--icon-pb-inner); }
+[data-icon="emblem-trap"] { --icon: var(--icon-emblem-trap); }
+[data-icon="emblem-spark"] { --icon: var(--icon-emblem-spark); }
+
+[data-icon="nav-home"] { --icon: var(--icon-nav-home); }
+[data-icon="nav-ask"] { --icon: var(--icon-nav-ask); }
+[data-icon="nav-pillars"] { --icon: var(--icon-nav-pillars); }
+[data-icon="nav-playbooks"] { --icon: var(--icon-nav-playbooks); }
+[data-icon="nav-glossary"] { --icon: var(--icon-nav-glossary); }
+[data-icon="nav-library"] { --icon: var(--icon-nav-library); }
+[data-icon="ui-search"] { --icon: var(--icon-ui-search); }
+[data-icon="ui-sun"] { --icon: var(--icon-ui-sun); }
+[data-icon="ui-moon"] { --icon: var(--icon-ui-moon); }
+[data-icon="ui-refresh"] { --icon: var(--icon-ui-refresh); }
+[data-icon="ui-expand"] { --icon: var(--icon-ui-expand); }
+[data-icon="ui-close"] { --icon: var(--icon-ui-close); }
+
+[data-icon="arrow-right"] { --icon: var(--icon-arrow-right); }
+[data-icon="arrow-left"] { --icon: var(--icon-arrow-left); }
+[data-icon="external"] { --icon: var(--icon-external); }
+
