@@ -249,23 +249,46 @@ export function createAppServer(overrides = {}) {
       return;
     }
 
-    // 8. Block & auto-ban CLI/Scraper/AI/Headless UAs
+    const isStaticAsset =
+      pathname.startsWith("/assets/") ||
+      pathname === "/styles.css" ||
+      pathname === "/app.js" ||
+      pathname === "/favicon.svg";
+
+    // 8. Block CLI/Scraper/AI/Headless UAs (403 statelessly; only ban IP on sustained flood)
     if (!config.disableBotFilterForTest && !isSocialPreview) {
       if (ua.length < 10 || BLOCKED_BOT_RE.test(ua)) {
-        const rec = banStore.ban(ip, "bot_ua", true, pathname);
+        const botFlood = generalLimiter.bump(`bot:${ip}`, 60, 15);
+        if (!botFlood.allowed) {
+          const rec = banStore.ban(ip, "bot_ua_flood", false, pathname);
+          applySecurityHeaders(res, cachedCsp, true);
+          sendBanned(res, pathname, rec.retryAfterSec);
+          return;
+        }
         applySecurityHeaders(res, cachedCsp, true);
-        sendBanned(res, pathname, rec.retryAfterSec);
+        sendJson(res, 403, { error: "bot_ua_blocked" });
         return;
       }
     }
 
-    // 8. General burst limiter (escalating 2h -> 6h -> 24h ban)
-    if (!isSocialPreview) {
+    // 9. General burst limiter (exempt static assets; soft 429 first, escalate to IP ban only on repeated strikes)
+    if (!isSocialPreview && !isStaticAsset) {
       const burst = generalLimiter.bump(`gen:${ip}`, 60, config.generalBurstLimit);
       if (!burst.allowed) {
-        const rec = banStore.ban(ip, "rate_burst", false, pathname);
+        const strike = generalLimiter.bump(`burst-strike:${ip}`, 60, 10);
+        if (!strike.allowed) {
+          const rec = banStore.ban(ip, "rate_burst", false, pathname);
+          applySecurityHeaders(res, cachedCsp, true);
+          sendBanned(res, pathname, rec.retryAfterSec);
+          return;
+        }
         applySecurityHeaders(res, cachedCsp, true);
-        sendBanned(res, pathname, rec.retryAfterSec);
+        sendJson(
+          res,
+          429,
+          { error: "rate_limited", retryAfterSec: burst.retryAfterSec },
+          { "Retry-After": String(burst.retryAfterSec) }
+        );
         return;
       }
     }

@@ -346,3 +346,17 @@ test("Cloudflare Worker CSP inline script SHA-256 hash matches public/index.html
     "Worker CSP must not contain unsafe-inline"
   );
 });
+
+test("single bot-UA request is blocked 403 without locking out a human browser on the same IP", async () => {
+  await withServer({}, async ({ baseUrl }) => {
+    const bot = await fetch(`${baseUrl}/`, { headers: { "User-Agent": "curl/8.4.0" } });
+    assert.equal(bot.status, 403);
+
+    const human = await fetch(`${baseUrl}/`, { headers: { "User-Agent": BROWSER_UA } });
+    assert.equal(human.status, 200);
+
+    const icon = await fetch(`${baseUrl}/assets/icons/nav-home.webp`, { headers: { "User-Agent": BROWSER_UA } });
+    assert.equal(icon.status, 200);
+    assert.ok((icon.headers.get("content-type") || "").includes("image/webp"));
+  });
+});

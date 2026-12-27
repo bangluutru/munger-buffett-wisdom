@@ -1064,18 +1064,36 @@ export default {
         return jsonResponse({ error: "social_bot_restricted" }, 403);
       }
 
-      // 7. Block & auto-ban CLI/Scraper/AI/Headless UAs
+      const isStaticAsset =
+        pathname.startsWith("/assets/") ||
+        pathname === "/styles.css" ||
+        pathname === "/app.js" ||
+        pathname === "/favicon.svg";
+
+      // 7. Block CLI/Scraper/AI/Headless UAs (403 statelessly; only ban IP on sustained flood)
       if (!isSocialPreview && (ua.length < 10 || BLOCKED_BOT_RE.test(ua))) {
-        ctx.waitUntil(recordIpBan(env.DB, ipHash, "bot_ua", true, pathname));
-        return bannedResponse(pathname, 86400);
+        const botFlood = bumpWindow(`bot:${ipHash}`, 60, 15);
+        if (!botFlood.allowed) {
+          ctx.waitUntil(recordIpBan(env.DB, ipHash, "bot_ua_flood", false, pathname));
+          return bannedResponse(pathname, 7200);
+        }
+        return jsonResponse({ error: "bot_ua_blocked" }, 403);
       }
 
-      // 8. General burst guard (escalating 2h -> 6h -> 24h)
-      if (!isSocialPreview) {
+      // 8. General burst guard (exempt static assets; soft 429 first, escalate to IP ban only on repeated strikes)
+      if (!isSocialPreview && !isStaticAsset) {
         const burst = bumpWindow(`gen:${ipHash}`, 60, generalBurstLimit);
         if (!burst.allowed) {
-          ctx.waitUntil(recordIpBan(env.DB, ipHash, "rate_burst", false, pathname));
-          return bannedResponse(pathname, 7200);
+          const strike = bumpWindow(`burst-strike:${ipHash}`, 60, 10);
+          if (!strike.allowed) {
+            ctx.waitUntil(recordIpBan(env.DB, ipHash, "rate_burst", false, pathname));
+            return bannedResponse(pathname, 7200);
+          }
+          return jsonResponse(
+            { error: "rate_limited", retryAfterSec: burst.retryAfterSec },
+            429,
+            { "Retry-After": String(burst.retryAfterSec) }
+          );
         }
       }
 
@@ -1229,7 +1247,11 @@ export default {
         const indexResp = await env.ASSETS.fetch(new Request(new URL("/index.html", url), request));
         return withSecurityHeaders(indexResp, false, true);
       }
-      return withSecurityHeaders(assetResp, false, pathname === "/" || pathname.endsWith(".html"));
+      const wrappedResp = withSecurityHeaders(assetResp, false, pathname === "/" || pathname.endsWith(".html"));
+      if (pathname.startsWith("/assets/") && wrappedResp.status === 200) {
+        wrappedResp.headers.set("Cache-Control", "public, max-age=86400");
+      }
+      return wrappedResp;
     } catch (err) {
       const status = Number(err?.status) || 500;
       if (status >= 500) {
