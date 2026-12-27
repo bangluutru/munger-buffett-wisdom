@@ -157,6 +157,7 @@ def open_cache():
     CACHE_DB.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(CACHE_DB), timeout=60.0)
     conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA busy_timeout=60000;")
     conn.execute("PRAGMA synchronous=NORMAL;")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS block_cache (
@@ -185,6 +186,20 @@ def load_doc_blocks(archive, doc_id):
     return json.loads(p.read_text(encoding="utf-8")).get("blocks", [])
 
 
+def write_rows_with_retry(conn, sql, rows, max_attempts=8):
+    for attempt in range(1, max_attempts + 1):
+        try:
+            conn.executemany(sql, rows)
+            conn.commit()
+            return
+        except sqlite3.OperationalError as err:
+            if "locked" not in str(err).lower() and "busy" not in str(err).lower():
+                raise
+            if attempt == max_attempts:
+                raise
+            time.sleep(0.15 * attempt)
+
+
 def build_prompt(doc_title, author_label, items_payload):
     return f"""Translate the following English archival document segments from "{doc_title}" ({author_label}) into natural, accurate, lucid Vietnamese suitable for a scholarly bilingual reading edition (Poor Charlie's Almanack / Berkshire Hathaway Letters style).
 
@@ -207,6 +222,8 @@ max_docs = int(args.get("max_docs", 20))
 max_chunks = int(args.get("max_chunks", 140))
 concurrency = int(args.get("concurrency", 6))
 only_section = args.get("only_section")
+only_sections = args.get("only_sections")
+skip_first_docs = int(args.get("skip_first_docs", 0))
 only_doc_ids = set(args.get("only_doc_ids") or [])
 model_tier = str(args.get("model", "pro"))
 
@@ -216,7 +233,12 @@ cache_conn = open_cache()
 cached_hashes = {r[0] for r in cache_conn.execute("SELECT text_hash FROM block_cache").fetchall()}
 cached_titles = {(r[0], r[1]) for r in cache_conn.execute("SELECT archive, doc_id FROM title_cache").fetchall()}
 
-target_sections = {only_section} if only_section else WAVE_SECTIONS[wave]
+if only_sections:
+    target_sections = set(only_sections)
+elif only_section:
+    target_sections = {only_section}
+else:
+    target_sections = WAVE_SECTIONS[wave]
 rows = arch_conn.execute(
     "SELECT archive, id, title, year, section, words FROM documents"
 ).fetchall()
@@ -236,6 +258,8 @@ for archive, doc_id, title, year, section, words in rows:
         "words": int(words or 0),
     })
 candidates.sort(key=lambda d: doc_priority(d["archive"], d["section"], d["year"]) + (d["doc_id"],))
+if skip_first_docs > 0:
+    candidates = candidates[skip_first_docs:]
 
 chunks = []
 docs_selected = []
@@ -326,19 +350,20 @@ INPUT:
 {json.dumps(payload, ensure_ascii=False)}"""
             res = await agent(prompt, schema=TITLE_SCHEMA, role=f"Titles ({len(batch)})", model=model_tier)
             now = int(time.time())
-            saved = 0
+            title_rows = []
             for it in (res.get("items") or []):
                 key = str(it.get("key") or "")
                 tvi = str(it.get("title_vi") or "").strip()
                 if ":" in key and tvi:
                     arch, did = key.split(":", 1)
-                    cache_conn.execute(
-                        "INSERT OR REPLACE INTO title_cache (archive, doc_id, title_vi, model, updated_at) VALUES (?, ?, ?, ?, ?)",
-                        (arch, did, tvi, model_tier, now),
-                    )
-                    saved += 1
-            cache_conn.commit()
-            stats["titles_saved"] += saved
+                    title_rows.append((arch, did, tvi, model_tier, now))
+            if title_rows:
+                write_rows_with_retry(
+                    cache_conn,
+                    "INSERT OR REPLACE INTO title_cache (archive, doc_id, title_vi, model, updated_at) VALUES (?, ?, ?, ?, ?)",
+                    title_rows,
+                )
+            stats["titles_saved"] += len(title_rows)
 
     async def translate_one_chunk(idx, ch):
         async with sem:
@@ -375,14 +400,14 @@ INPUT:
                         got[ri] = rvi
 
             now = int(time.time())
-            saved = 0
-            for ri, rvi in got.items():
-                cache_conn.execute(
+            block_rows = [(by_i[ri]["h"], rvi, model_tier, now) for ri, rvi in got.items()]
+            if block_rows:
+                write_rows_with_retry(
+                    cache_conn,
                     "INSERT OR REPLACE INTO block_cache (text_hash, text_vi, model, updated_at) VALUES (?, ?, ?, ?)",
-                    (by_i[ri]["h"], rvi, model_tier, now),
+                    block_rows,
                 )
-                saved += 1
-            cache_conn.commit()
+            saved = len(block_rows)
             stats["blocks_saved"] += saved
             still_missing = len(by_i) - len(got)
             if still_missing == 0:
