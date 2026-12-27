@@ -1,10 +1,11 @@
-// Munger & Buffett Bilingual Wisdom Web App
-// Zero-dependency ESM client adhering to Modern Web Guidance:
+// Munger & Buffett — Almanack & Letters Bilingual WebApp
+// Zero-dependency ESM client adhering to strict CSP (zero inline style / unsafe-inline)
+// and Modern Web Guidance:
 // - dark-mode-toggle (2-state toggle syncing <meta name="color-scheme">)
 // - dialog (native <dialog> + closedby="any" Safari fallback)
 // - tabs (accessible role="tablist" + hidden="until-found" + beforematch)
 // - ime-safe-enter-submit (isComposing || keyCode === 229)
-// - sanitize-untrusted-html (native setHTML + safe DOM creation)
+// - responsive-design & css-layout (master-detail desktop, full-page/dialog mobile)
 
 const appEl = document.getElementById("app");
 const liveStatus = document.getElementById("live-status");
@@ -14,6 +15,13 @@ const readerTitle = document.getElementById("reader-dialog-title");
 const readerToolbar = document.getElementById("reader-dialog-toolbar");
 const readerBody = document.getElementById("reader-dialog-body");
 const readerFoot = document.getElementById("reader-dialog-foot");
+const sidebarContext = document.getElementById("sidebar-context");
+const sidebarFooterCard = document.getElementById("sidebar-footer-card");
+const topbarSearchForm = document.getElementById("topbar-search-form");
+const topbarSearchInput = document.getElementById("topbar-search-input");
+
+const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X"];
+const DESKTOP_MQ = window.matchMedia("(min-width: 64rem)");
 
 const state = {
   lang: readStorage("mb-lang") || "both", // "vi" | "both" | "en"
@@ -24,15 +32,26 @@ const state = {
   pillarById: new Map(),
   quotesByIdeaKey: new Map(),
   playbookChecks: readJsonStorage("mb-playbooks") || {},
+  recentChats: readJsonStorage("mb-recent-chats") || [],
+  lastRead: readJsonStorage("mb-last-read") || null,
   askMode: "smart", // "smart" | "search" | "ai"
   turnstileWidgetId: null,
   turnstileToken: "",
   turnstileScriptPromise: null,
-  featuredPairIdx: 0,
+  featuredQuoteIdx: 0,
+  currentView: "home",
+  activePillarId: "",
+  activeModelKey: "",
+  activePlaybookId: "",
+  libraryArchive: "all",
+  librarySection: "",
+  libraryQuery: "",
+  activeDocKey: "",
 };
 
 const VALID_LANGS = new Set(["vi", "both", "en"]);
 if (!VALID_LANGS.has(state.lang)) state.lang = "both";
+if (!Array.isArray(state.recentChats)) state.recentChats = [];
 
 function readStorage(k) {
   try { return localStorage.getItem(k); } catch { return null; }
@@ -48,6 +67,26 @@ function readJsonStorage(k) {
     const raw = localStorage.getItem(k);
     return raw ? JSON.parse(raw) : null;
   } catch { return null; }
+}
+
+function saveRecentChat(q) {
+  const clean = String(q || "").trim();
+  if (!clean) return;
+  state.recentChats = [clean, ...state.recentChats.filter((x) => x !== clean)].slice(0, 6);
+  writeStorage("mb-recent-chats", JSON.stringify(state.recentChats));
+}
+
+function saveLastRead(doc) {
+  if (!doc || !doc.archive || !doc.id) return;
+  state.lastRead = {
+    archive: doc.archive,
+    id: doc.id,
+    title: doc.title || doc.id,
+    date: doc.date || doc.year || "",
+    words: doc.words || 0,
+  };
+  writeStorage("mb-last-read", JSON.stringify(state.lastRead));
+  renderSidebarFooterCard();
 }
 
 function announce(msg) {
@@ -69,10 +108,6 @@ function nf(n) {
   return Number(n || 0).toLocaleString("vi-VN");
 }
 
-function escAttr(s) {
-  return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-}
-
 function safeUrl(raw) {
   if (!raw) return "";
   try {
@@ -83,11 +118,11 @@ function safeUrl(raw) {
   }
 }
 
-// Safe DOM builder (avoids untrusted innerHTML completely)
+// Safe DOM builder (zero innerHTML, zero inline style)
 function h(tag, attrs = {}, ...children) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
-    if (v === null || v === undefined || v === false) continue;
+    if (v === null || v === undefined || v === false || k === "style") continue;
     if (k === "class") el.className = v;
     else if (k === "dataset" && typeof v === "object") {
       for (const [dk, dv] of Object.entries(v)) el.dataset[dk] = String(dv);
@@ -109,7 +144,70 @@ function h(tag, attrs = {}, ...children) {
   return el;
 }
 
-// Safe Markdown-to-DOM renderer for AI answers & reader inline formatting (no raw HTML execution)
+// Crisp inline SVG icon registry (CSP-clean, no icon font CDN)
+const ICON_PATHS = {
+  refresh: [
+    ["path", { d: "M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" }],
+    ["path", { d: "M3 3v5h5" }],
+    ["path", { d: "M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16" }],
+    ["path", { d: "M16 16h5v5" }],
+  ],
+  book: [
+    ["path", { d: "M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" }],
+    ["path", { d: "M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" }],
+  ],
+  chat: [
+    ["path", { d: "M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" }],
+  ],
+  expand: [
+    ["path", { d: "M15 3h6v6" }],
+    ["path", { d: "M9 21H3v-6" }],
+    ["path", { d: "M21 3l-7 7" }],
+    ["path", { d: "M3 21l7-7" }],
+  ],
+  arrowRight: [
+    ["path", { d: "M5 12h14" }],
+    ["path", { d: "m12 5 7 7-7 7" }],
+  ],
+  arrowLeft: [
+    ["path", { d: "M19 12H5" }],
+    ["path", { d: "m12 19-7-7 7-7" }],
+  ],
+  alert: [
+    ["path", { d: "m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z" }],
+    ["path", { d: "M12 9v4" }],
+    ["path", { d: "M12 17h.01" }],
+  ],
+  sparkles: [
+    ["path", { d: "M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3Z" }],
+  ],
+  search: [
+    ["circle", { cx: "11", cy: "11", r: "8" }],
+    ["path", { d: "m21 21-4.3-4.3" }],
+  ],
+};
+
+function svgIcon(name, size = 16) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.9");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  for (const [tag, attrs] of ICON_PATHS[name] || []) {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    svg.appendChild(node);
+  }
+  return svg;
+}
+
+// Safe Markdown renderer for AI answers
 function renderSafeMarkdownInto(container, markdown) {
   container.replaceChildren();
   const blocks = String(markdown || "").replace(/\r\n/g, "\n").split(/\n{2,}/);
@@ -157,11 +255,7 @@ function parseInline(text) {
       const lm = tok.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
       if (lm) {
         const href = safeUrl(lm[2]);
-        if (href) {
-          nodes.push(h("a", { href, target: "_blank", rel: "noopener noreferrer", class: "accent-link" }, lm[1]));
-        } else {
-          nodes.push(lm[1]);
-        }
+        nodes.push(href ? h("a", { href, target: "_blank", rel: "noopener noreferrer", class: "accent-link" }, lm[1]) : lm[1]);
       } else {
         nodes.push(tok);
       }
@@ -172,7 +266,6 @@ function parseInline(text) {
   return nodes;
 }
 
-// Language helper
 function t(vi, en) {
   if (state.lang === "en") return en || vi;
   return vi || en;
@@ -188,12 +281,12 @@ function renderBilingualText(viText, enText, { viTag = "p", enTag = "p", viClass
   return h(
     "div",
     { class: "bilingual-grid has-both" },
-    h("div", {}, h("span", { class: "col-label" }, "Tiếng Việt"), h(viTag, { class: viClass, lang: "vi" }, viText || "")),
-    h("div", { class: "col-en" }, h("span", { class: "col-label" }, "English"), h(enTag, { class: enClass, lang: "en" }, enText || ""))
+    h("div", {}, h("span", { class: "col-label" }, "TIẾNG VIỆT"), h(viTag, { class: viClass, lang: "vi" }, viText || "")),
+    h("div", { class: "col-en" }, h("span", { class: "col-label" }, "ENGLISH ORIGINAL"), h(enTag, { class: enClass, lang: "en" }, enText || ""))
   );
 }
 
-// ---------- Dark mode 2-state toggle (Modern Web Guidance compliant) ----------
+// ---------- Dark mode 2-state toggle (Modern Web Guidance) ----------
 const metaScheme = document.querySelector('meta[name="color-scheme"]');
 const themeToggle = document.getElementById("theme-toggle");
 
@@ -229,9 +322,33 @@ function syncLangButtons() {
   document.querySelectorAll(".lang-btn").forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.lang === state.lang));
   });
-  const sub = document.querySelector('[data-i18n="brandSub"]');
-  if (sub) sub.textContent = state.lang === "en" ? "Bilingual Wisdom" : "Trí tuệ Song ngữ";
+  const map = state.lang === "en"
+    ? {
+        navHeading: "Library",
+        navHome: "Reading Home",
+        navAsk: "Omaha Chat & Q&A",
+        navPillars: "7 Pillars & 153 Models",
+        navPlaybooks: "6 Life Playbooks",
+        navGlossary: "Glossary & People",
+        navLibrary: "1,090 Documents",
+        brandSub: "Almanack & Letters",
+      }
+    : {
+        navHeading: "Kho tri thức",
+        navHome: "Trang chủ đọc sách",
+        navAsk: "Trò chuyện & Hỏi đáp",
+        navPillars: "7 Trụ cột & 153 Mô hình",
+        navPlaybooks: "6 Hành trình áp dụng",
+        navGlossary: "Từ điển & Nhân vật",
+        navLibrary: "Thư viện 1.090 văn bản",
+        brandSub: "Almanack & Letters",
+      };
+  for (const [key, val] of Object.entries(map)) {
+    const el = document.querySelector(`[data-i18n="${key}"]`);
+    if (el) el.textContent = val;
+  }
 }
+
 document.querySelectorAll(".lang-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     const next = btn.dataset.lang;
@@ -244,11 +361,94 @@ document.querySelectorAll(".lang-btn").forEach((btn) => {
   });
 });
 
-// ---------- Native <dialog> fallback for Safari closedby="any" ----------
-if (readerDialog) {
-  readerDialog.addEventListener("close", () => {
-    readerDialog.returnValue = "";
+// ---------- Shell Sync (Sidebar, Topbar Search, Mobile Nav) ----------
+function renderSidebarFooterCard() {
+  if (!sidebarFooterCard || !state.knowledge) return;
+  if (state.lastRead) {
+    const lr = state.lastRead;
+    sidebarFooterCard.replaceChildren(
+      h("span", { class: "sidebar-card-kicker" }, t("Đang đọc dở", "Continue reading")),
+      h("span", { class: "sidebar-card-title" }, lr.title),
+      h("span", { class: "sidebar-card-meta" }, `${lr.archive === "munger" ? "Munger" : "Buffett"}${lr.date ? ` · ${lr.date}` : ""}`),
+      h("button", {
+        type: "button",
+        class: "btn btn-secondary btn-sm mt-sm",
+        onClick: () => openDocumentReader(lr.archive, lr.id),
+      }, svgIcon("book", 14), t("Đọc tiếp", "Resume"))
+    );
+  } else {
+    sidebarFooterCard.replaceChildren(
+      h("span", { class: "sidebar-card-kicker" }, t("Kho lưu trữ 1951–2026", "Archive 1951–2026")),
+      h("span", { class: "sidebar-card-title" }, t("1.090 văn bản nguyên bản", "1,090 original documents")),
+      h("span", { class: "sidebar-card-meta" }, `7,39M ${t("từ", "words")} · 153 ${t("mô hình", "models")}`),
+      h("a", { href: "#/library", class: "btn btn-secondary btn-sm mt-sm" }, svgIcon("book", 14), t("Mở thư viện", "Open library"))
+    );
+  }
+}
+
+function updateShell(navSection) {
+  document.querySelectorAll(".sidebar-nav a, .mobile-bottom-nav a").forEach((a) => {
+    if (a.dataset.nav === navSection) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
   });
+
+  if (topbarSearchInput) {
+    if (navSection === "library") {
+      topbarSearchInput.placeholder = t("Tìm tiêu đề thư, năm, bài phát biểu...", "Search letters, years, speeches...");
+    } else if (navSection === "pillars") {
+      topbarSearchInput.placeholder = t("Tìm mô hình (VD: inversion, moat)...", "Search models (e.g. inversion, moat)...");
+    } else {
+      topbarSearchInput.placeholder = t("Hỏi nhanh Munger & Buffett hoặc tìm mô hình...", "Ask Munger & Buffett or search...");
+    }
+  }
+
+  if (!sidebarContext || !state.knowledge) return;
+  const k = state.knowledge;
+  if (navSection === "ask" && state.recentChats.length) {
+    sidebarContext.replaceChildren(
+      h("span", { class: "sidebar-section-label" }, t("Câu hỏi gần đây", "Recent conversations")),
+      ...state.recentChats.slice(0, 5).map((q) =>
+        h("a", { href: `#/ask/${encodeURIComponent(q)}`, class: "sidebar-ctx-link" },
+          h("span", { class: "sidebar-ctx-text" }, q)
+        )
+      )
+    );
+  } else {
+    sidebarContext.replaceChildren(
+      h("span", { class: "sidebar-section-label" }, t("7 Trụ cột tri thức", "7 Wisdom pillars")),
+      ...k.pillars.map((p) =>
+        h("a", {
+          href: `#/pillars/${p.id}`,
+          class: `sidebar-ctx-link${state.activePillarId === p.id && navSection === "pillars" ? " is-active" : ""}`,
+        },
+        h("span", { class: "sidebar-ctx-text" }, `${p.icon} ${t(p.name_vi, p.name_en)}`),
+        h("span", { class: "sidebar-ctx-count" }, String(p.idea_count))
+        )
+      )
+    );
+  }
+
+  renderSidebarFooterCard();
+}
+
+topbarSearchForm?.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = topbarSearchInput?.value.trim() || "";
+  if (!q) return;
+  if (state.currentView === "library") {
+    state.libraryQuery = q;
+    renderLibrary();
+  } else {
+    location.hash = `#/ask/${encodeURIComponent(q)}`;
+  }
+});
+if (topbarSearchInput && topbarSearchForm) {
+  attachImeSafeEnter(topbarSearchInput, topbarSearchForm);
+}
+
+// ---------- Native <dialog> Reader ----------
+if (readerDialog) {
+  readerDialog.addEventListener("close", () => { readerDialog.returnValue = ""; });
   if (!("closedBy" in HTMLDialogElement.prototype)) {
     const isOutside = (e, dlg) => {
       const r = dlg.getBoundingClientRect();
@@ -260,6 +460,62 @@ if (readerDialog) {
       if (pressedOut && isOutside(e, readerDialog)) readerDialog.close();
     });
   }
+}
+
+function renderDocumentBlocks(container, speakers, blocks, hasDialog, focusBlock = null) {
+  container.replaceChildren();
+  let prevSp = -2;
+  blocks.forEach((b, idx) => {
+    if (!Array.isArray(b) || b.length < 4) return;
+    const [type, spIdx, text, isPrincipal] = b;
+    const isFocus = focusBlock !== null && idx === Number(focusBlock);
+    if (String(type).startsWith("h")) {
+      const lvl = Math.min(3, Math.max(2, Number(String(type).slice(1)) || 2));
+      container.appendChild(h(`h${lvl}`, { id: `rd-b${idx}` }, ...parseInline(String(text || ""))));
+      prevSp = -2;
+      return;
+    }
+    if (type === "t") {
+      const wrap = h("div", { class: "table-scroll", id: `rd-b${idx}` });
+      const rows = String(text || "").split("\n").map((l) => l.trim()).filter((l) => l.startsWith("|"))
+        .map((l) => l.replace(/^\||\|$/g, "").split("|").map((c) => c.trim()));
+      if (rows.length >= 2) {
+        const isSep = rows[1].every((c) => /^:?-{2,}:?$/.test(c));
+        const bodyRows = isSep ? rows.slice(2) : rows.slice(1);
+        const table = h("table", {},
+          h("thead", {}, h("tr", {}, ...rows[0].map((c) => h("th", { scope: "col" }, c)))),
+          h("tbody", {}, ...bodyRows.map((r) => h("tr", {}, ...r.map((c) => h("td", {}, c)))))
+        );
+        wrap.appendChild(table);
+      } else {
+        wrap.appendChild(h("p", { class: "reader-para" }, String(text || "")));
+      }
+      container.appendChild(wrap);
+      return;
+    }
+    if (type === "n") {
+      container.appendChild(
+        h("p", { id: `rd-b${idx}`, class: `reader-para reader-note${isFocus ? " is-focus" : ""}` }, ...parseInline(String(text || "")))
+      );
+      return;
+    }
+    const cls = `reader-para${hasDialog && !isPrincipal ? " is-other" : ""}${type === "q" ? " reader-bq" : ""}${isFocus ? " is-focus" : ""}`;
+    const pEl = h("p", { id: `rd-b${idx}`, class: cls });
+    if (typeof spIdx === "number" && spIdx >= 0 && spIdx !== prevSp) {
+      pEl.appendChild(h("span", { class: "reader-speaker" }, speakers[spIdx] || `Speaker ${spIdx}`));
+    }
+    prevSp = typeof spIdx === "number" ? spIdx : -1;
+    if (type === "l") {
+      const lines = String(text || "").split("\n").filter((l) => l.trim());
+      const isOl = /^\s*\d+[.)]\s/.test(lines[0] || "");
+      const list = h(isOl ? "ol" : "ul");
+      lines.forEach((ln) => list.appendChild(h("li", {}, ...parseInline(ln.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "")))));
+      pEl.appendChild(list);
+    } else {
+      parseInline(String(text || "")).forEach((n) => pEl.appendChild(typeof n === "string" ? document.createTextNode(n) : n));
+    }
+    container.appendChild(pEl);
+  });
 }
 
 async function openDocumentReader(archive, docId, focusBlock = null) {
@@ -275,6 +531,8 @@ async function openDocumentReader(archive, docId, focusBlock = null) {
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
     const { meta, speakers, blocks } = data;
+    saveLastRead({ archive, id: docId, title: meta.title || docId, date: meta.date || meta.year || "", words: meta.words || 0 });
+
     readerMeta.textContent = `${archive === "munger" ? "Charlie Munger" : "Warren Buffett"} · ${meta.date || meta.year || ""} · ${nf(meta.words)} ${t("từ", "words")}`;
     readerTitle.textContent = meta.title || docId;
 
@@ -296,67 +554,14 @@ async function openDocumentReader(archive, docId, focusBlock = null) {
       }, archive === "munger" ? t("Chỉ hiện lời Munger", "Munger only") : t("Chỉ hiện lời Buffett", "Buffett only"));
       readerToolbar.appendChild(toggleBtn);
     }
-    readerToolbar.appendChild(
-      h("span", { class: "badge badge-neutral" }, meta.section_name || meta.section || "")
-    );
+    if (meta.section_name || meta.section) {
+      readerToolbar.appendChild(h("span", { class: "badge badge-neutral" }, meta.section_name || meta.section));
+    }
     if (meta.text_type) {
       readerToolbar.appendChild(h("span", { class: "badge badge-gold" }, meta.text_type));
     }
 
-    readerBody.replaceChildren();
-    let prevSp = -2;
-    blocks.forEach((b, idx) => {
-      if (!Array.isArray(b) || b.length < 4) return;
-      const [type, spIdx, text, isPrincipal] = b;
-      const isFocus = focusBlock !== null && idx === Number(focusBlock);
-      if (String(type).startsWith("h")) {
-        const lvl = Math.min(3, Math.max(2, Number(String(type).slice(1)) || 2));
-        const el = h(`h${lvl}`, { id: `rd-b${idx}` }, ...parseInline(String(text || "")));
-        readerBody.appendChild(el);
-        prevSp = -2;
-        return;
-      }
-      if (type === "t") {
-        const wrap = h("div", { class: "table-scroll", id: `rd-b${idx}` });
-        const rows = String(text || "").split("\n").map((l) => l.trim()).filter((l) => l.startsWith("|"))
-          .map((l) => l.replace(/^\||\|$/g, "").split("|").map((c) => c.trim()));
-        if (rows.length >= 2) {
-          const isSep = rows[1].every((c) => /^:?-{2,}:?$/.test(c));
-          const bodyRows = isSep ? rows.slice(2) : rows.slice(1);
-          const table = h("table", {},
-            h("thead", {}, h("tr", {}, ...rows[0].map((c) => h("th", { scope: "col" }, c)))),
-            h("tbody", {}, ...bodyRows.map((r) => h("tr", {}, ...r.map((c) => h("td", {}, c)))))
-          );
-          wrap.appendChild(table);
-        } else {
-          wrap.appendChild(h("p", { class: "reader-para" }, String(text || "")));
-        }
-        readerBody.appendChild(wrap);
-        return;
-      }
-      if (type === "n") {
-        readerBody.appendChild(
-          h("p", { id: `rd-b${idx}`, class: `reader-para reader-note${isFocus ? " is-focus" : ""}` }, ...parseInline(String(text || "")))
-        );
-        return;
-      }
-      const cls = `reader-para${hasDialog && !isPrincipal ? " is-other" : ""}${type === "q" ? " reader-bq" : ""}${isFocus ? " is-focus" : ""}`;
-      const pEl = h("p", { id: `rd-b${idx}`, class: cls });
-      if (typeof spIdx === "number" && spIdx >= 0 && spIdx !== prevSp) {
-        pEl.appendChild(h("span", { class: "reader-speaker" }, speakers[spIdx] || `Speaker ${spIdx}`));
-      }
-      prevSp = typeof spIdx === "number" ? spIdx : -1;
-      if (type === "l") {
-        const lines = String(text || "").split("\n").filter((l) => l.trim());
-        const isOl = /^\s*\d+[.)]\s/.test(lines[0] || "");
-        const list = h(isOl ? "ol" : "ul");
-        lines.forEach((ln) => list.appendChild(h("li", {}, ...parseInline(ln.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "")))));
-        pEl.appendChild(list);
-      } else {
-        parseInline(String(text || "")).forEach((n) => pEl.appendChild(typeof n === "string" ? document.createTextNode(n) : n));
-      }
-      readerBody.appendChild(pEl);
-    });
+    renderDocumentBlocks(readerBody, speakers, blocks, hasDialog, focusBlock);
 
     const footParts = [];
     if (meta.source) footParts.push(h("span", {}, `${t("Nguồn", "Source")}: ${meta.source}`));
@@ -367,10 +572,7 @@ async function openDocumentReader(archive, docId, focusBlock = null) {
     readerFoot.replaceChildren(...footParts);
 
     if (focusBlock !== null) {
-      requestAnimationFrame(() => {
-        const targetEl = document.getElementById(`rd-b${focusBlock}`);
-        targetEl?.scrollIntoView({ block: "center" });
-      });
+      requestAnimationFrame(() => document.getElementById(`rd-b${focusBlock}`)?.scrollIntoView({ block: "center" }));
     } else {
       readerBody.scrollTop = 0;
     }
@@ -380,7 +582,7 @@ async function openDocumentReader(archive, docId, focusBlock = null) {
   }
 }
 
-// ---------- Accessible Tabs helper ----------
+// ---------- Accessible Tabs ----------
 function wireTabs(tablistEl, onSelect) {
   const tabs = [...tablistEl.querySelectorAll('[role="tab"]')];
   const panels = tabs.map((tab) => document.getElementById(tab.dataset.panel));
@@ -426,7 +628,7 @@ function wireTabs(tablistEl, onSelect) {
   });
 }
 
-// ---------- IME-safe Enter helper ----------
+// ---------- IME-safe Enter ----------
 function attachImeSafeEnter(el, form) {
   el.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && !event.shiftKey) {
@@ -451,9 +653,7 @@ function modelCard(it) {
   return h(
     "a",
     { href: `#/model/${it.archive}/${it.slug}`, class: "card model-card" },
-    h(
-      "div",
-      { class: "badges" },
+    h("div", { class: "badges" },
       speakerBadge(it.archive),
       it.is_model ? h("span", { class: "badge badge-gold" }, t("Mô hình tư duy", "Mental Model")) : h("span", { class: "badge badge-neutral" }, t("Chủ đề", "Theme")),
       pillar ? h("span", { class: "badge badge-neutral" }, `${pillar.icon} ${t(pillar.name_vi, pillar.name_en)}`) : null
@@ -461,11 +661,9 @@ function modelCard(it) {
     h("h3", { class: "card-title" }, t(it.name_vi, it.name_en)),
     state.lang === "both" ? h("p", { class: "card-subtitle", lang: "en" }, it.name_en) : null,
     h("p", { class: "card-desc" }, t(it.simple_explainer_vi || it.desc_vi, it.simple_explainer_en || it.desc_en)),
-    h(
-      "div",
-      { class: "card-foot" },
-      h("span", {}, `${nf(it.passage_count)} ${t("đoạn trích gốc", "passages")}`),
-      h("span", { class: "accent-cta" }, t("Xem chi tiết →", "Learn →"))
+    h("div", { class: "card-foot" },
+      h("span", { class: "tabular" }, `${nf(it.passage_count)} ${t("đoạn trích", "passages")}`),
+      h("span", { class: "accent-cta" }, t("Đọc mô hình →", "Learn →"))
     )
   );
 }
@@ -490,10 +688,8 @@ function quoteCard(q) {
   return h(
     "article",
     { class: `quote-card ${isM ? "is-munger" : "is-buffett"}` },
-    h(
-      "div",
-      { class: "quote-head" },
-      h("img", { src: avatar, alt: "", class: "quote-avatar", width: "38", height: "38" }),
+    h("div", { class: "quote-head" },
+      h("img", { src: avatar, alt: "", class: "quote-avatar", width: "40", height: "40" }),
       h("div", {},
         h("div", { class: "quote-who" }, who),
         h("div", { class: "quote-source" }, `${titleShow}${q.year ? ` (${q.year})` : ""}`)
@@ -501,14 +697,12 @@ function quoteCard(q) {
     ),
     ...body,
     takeaway ? h("div", { class: "quote-takeaway" }, h("strong", {}, t("Ứng dụng: ", "Takeaway: ")), takeaway) : null,
-    h(
-      "div",
-      { class: "quote-actions" },
+    h("div", { class: "quote-actions" },
       h("button", {
         type: "button",
         class: "btn btn-secondary btn-sm",
         onClick: () => openDocumentReader(q.archive, q.doc_id, q.block_index),
-      }, t("Đọc nguyên văn trong ngữ cảnh", "Read in context")),
+      }, svgIcon("book", 14), t("Mở nguyên văn", "Open source")),
       h("div", { class: "badges" },
         ...(q.idea_keys || []).slice(0, 2).map((ik) => {
           const it = state.ideaByKey.get(ik);
@@ -525,24 +719,20 @@ function rawCitationCard(c) {
   return h(
     "article",
     { class: `quote-card ${isM ? "is-munger" : "is-buffett"}` },
-    h(
-      "div",
-      { class: "quote-head" },
-      h("img", { src: avatar, alt: "", class: "quote-avatar", width: "38", height: "38" }),
+    h("div", { class: "quote-head" },
+      h("img", { src: avatar, alt: "", class: "quote-avatar", width: "40", height: "40" }),
       h("div", {},
         h("div", { class: "quote-who" }, c.speaker || (isM ? "Charlie Munger" : "Warren Buffett")),
         h("div", { class: "quote-source" }, `${c.doc_title}${c.year ? ` (${c.year})` : ""}`)
       )
     ),
-    h("p", { class: "quote-text-en quote-text-plain", lang: "en" }, `“${c.text}”`),
-    h(
-      "div",
-      { class: "quote-actions" },
+    h("p", { class: "quote-text-en", lang: "en" }, `“${c.text}”`),
+    h("div", { class: "quote-actions" },
       h("button", {
         type: "button",
         class: "btn btn-secondary btn-sm",
         onClick: () => openDocumentReader(c.archive, c.doc_id, c.block_index),
-      }, t("Mở bài viết gốc", "Open source document")),
+      }, svgIcon("book", 14), t("Mở bài viết gốc", "Open document")),
       c.source_url && safeUrl(c.source_url)
         ? h("a", { href: safeUrl(c.source_url), target: "_blank", rel: "noopener noreferrer", class: "muted ext-link-sm" }, t("Nguồn ngoài ↗", "External ↗"))
         : null
@@ -550,16 +740,45 @@ function rawCitationCard(c) {
   );
 }
 
-// ---------- Views ----------
+function playbookCard(pb, { asButton = false, selected = false, onClick = null } = {}) {
+  const checkedMap = state.playbookChecks[pb.id] || {};
+  const total = (pb.checklist_vi || []).length;
+  const done = Object.values(checkedMap).filter(Boolean).length;
+  const pct = total ? Math.round((done / total) * 100) : 0;
+
+  const inner = [
+    h("div", { class: "badges" },
+      h("span", { class: "badge badge-gold mono" }, `${pb.read_minutes} ${t("phút", "min")}`),
+      h("span", { class: "badge badge-neutral" }, `${(pb.steps || []).length} ${t("bước", "steps")}`)
+    ),
+    h("h3", { class: "card-title" }, t(pb.title_vi, pb.title_en)),
+    h("p", { class: "card-desc" }, t(pb.subtitle_vi, pb.subtitle_en)),
+    h("div", { class: "playbook-progress-wrap" },
+      h("progress", { class: "progress-bar", max: "100", value: String(pct), "aria-label": t("Tiến độ thực hành", "Checklist progress") }),
+      h("span", { class: "muted text-xs tabular" }, `${done}/${total} ${t("mục hoàn thành", "done")} (${pct}%)`)
+    ),
+  ];
+
+  if (asButton) {
+    return h("button", {
+      type: "button",
+      class: `master-item${selected ? " is-selected" : ""}`,
+      onClick,
+    }, ...inner);
+  }
+  return h("a", { href: `#/playbooks/${pb.id}`, class: "playbook-card" }, ...inner);
+}
+
+// ---------- VIEW 1: Home (Trang chủ đọc sách) ----------
 function renderHome() {
   const k = state.knowledge;
-  document.title = t("Munger & Buffett — Trí tuệ Song ngữ Anh–Việt", "Munger & Buffett — Bilingual Wisdom");
+  document.title = t("Munger & Buffett — Almanack & Letters", "Munger & Buffett — Almanack & Letters");
 
   const searchInput = h("input", {
     id: "hero-ask-input",
     type: "search",
-    placeholder: t("Ví dụ: Làm sao tránh sai lầm khi đầu tư? Hoặc gõ 'inversion'...", "E.g. How to avoid bad decisions? Or type 'moat'..."),
-    "aria-label": t("Đặt câu hỏi hoặc tìm kiếm tri thức", "Ask a question or search wisdom"),
+    placeholder: t("Đặt câu hỏi đời thường hoặc gõ khái niệm (VD: inversion, moat, lãi kép)...", "Ask a life/investing question or search 'inversion', 'moat'..."),
+    "aria-label": t("Đặt câu hỏi hoặc tìm kiếm tri thức", "Ask or search wisdom"),
     maxlength: "300",
   });
   const searchForm = h(
@@ -574,32 +793,73 @@ function renderHome() {
         location.hash = `#/ask/${encodeURIComponent(q)}`;
       },
     },
-    h("label", { for: "hero-ask-input", class: "visually-hidden" }, t("Đặt câu hỏi hoặc tìm kiếm tri thức", "Ask or search")),
+    h("label", { for: "hero-ask-input", class: "visually-hidden" }, t("Đặt câu hỏi", "Ask a question")),
     searchInput,
-    h("button", { type: "submit", class: "btn btn-primary" }, t("Hỏi & Tra cứu", "Ask & Search"))
+    h("button", { type: "submit", class: "btn btn-primary" }, svgIcon("chat", 16), t("Hỏi Munger & Buffett", "Ask & Search"))
   );
   attachImeSafeEnter(searchInput, searchForm);
 
   const starters = [
     t("Làm sao tránh sai lầm lớn khi ra quyết định?", "How to avoid big mistakes?"),
-    t("Khi thị trường sập thì nên làm gì?", "What to do in a market crash?"),
-    t("Cách chọn công việc và đối tác đúng", "How to choose career & partners"),
+    t("Khi thị trường sập nên làm gì?", "What to do in a market crash?"),
+    t("Cách chọn công việc và đối tác đúng", "Choosing career & partners"),
     t("Bẫy tâm lý khiến con người hay bị lừa", "Psychological traps & biases"),
     t("Sức mạnh của lãi kép và tiết kiệm", "Power of compounding"),
   ];
 
-  // Featured Munger & Buffett quote pair
-  const mQuotes = k.quotes.filter((q) => q.archive === "munger");
-  const bQuotes = k.quotes.filter((q) => q.archive === "buffett");
-  const featContainer = h("div", { class: "quote-grid two-col" });
-  const paintFeatured = () => {
-    const mq = mQuotes[state.featuredPairIdx % mQuotes.length];
-    const bq = bQuotes[state.featuredPairIdx % bQuotes.length];
-    featContainer.replaceChildren(mq ? quoteCard(mq) : "", bq ? quoteCard(bq) : "");
-  };
-  paintFeatured();
+  // Trang sách hôm nay (parallel white bilingual reading sheet)
+  const quotes = k.quotes || [];
+  const dailyContainer = h("div", {});
+  const paintDaily = () => {
+    const q = quotes[state.featuredQuoteIdx % Math.max(1, quotes.length)];
+    if (!q) return;
+    const isM = q.archive === "munger";
+    const avatar = isM ? "./assets/munger-engraving-face.webp" : "./assets/buffett-engraving-face.webp";
+    const titleShow = state.lang === "en" ? q.doc_title_en : (q.doc_title_vi || q.doc_title_en);
+    const takeaway = t(q.takeaway_vi, q.takeaway_en);
 
-  // Spotlight flagship models
+    dailyContainer.replaceChildren(
+      h("article", { class: "daily-page" },
+        h("div", { class: "daily-head" },
+          h("div", { class: "daily-author" },
+            h("img", { src: avatar, alt: "", class: "quote-avatar", width: "40", height: "40" }),
+            h("div", {},
+              h("div", { class: "quote-who" }, isM ? "Charlie Munger" : "Warren Buffett"),
+              h("div", { class: "quote-source" }, `${titleShow}${q.year ? ` (${q.year})` : ""}`)
+            )
+          ),
+          h("div", { class: "badges" },
+            speakerBadge(q.archive),
+            h("button", {
+              type: "button",
+              class: "btn btn-secondary btn-sm",
+              onClick: () => {
+                state.featuredQuoteIdx = (state.featuredQuoteIdx + 1) % quotes.length;
+                paintDaily();
+              },
+            }, svgIcon("refresh", 14), t("Trang khác", "Next page"))
+          )
+        ),
+        renderBilingualText(`“${q.text_vi}”`, `“${q.text_en}”`, { viClass: "reading-vi", enClass: "reading-en" }),
+        takeaway ? h("div", { class: "daily-takeaway" }, h("strong", {}, t("Ứng dụng ngay hôm nay: ", "Daily takeaway: ")), takeaway) : null,
+        h("div", { class: "quote-actions mt-md" },
+          h("button", {
+            type: "button",
+            class: "btn btn-primary btn-sm",
+            onClick: () => openDocumentReader(q.archive, q.doc_id, q.block_index),
+          }, svgIcon("book", 14), t("Mở nguyên văn trong thư viện", "Open full letter")),
+          h("div", { class: "badges" },
+            ...(q.idea_keys || []).slice(0, 3).map((ik) => {
+              const it = state.ideaByKey.get(ik);
+              return it ? h("a", { href: `#/model/${it.archive}/${it.slug}`, class: "chip" }, t(it.name_vi, it.name_en)) : null;
+            })
+          )
+        )
+      )
+    );
+  };
+  paintDaily();
+
   const spotlightKeys = [
     "munger:inversion",
     "buffett:economic-moats",
@@ -611,134 +871,92 @@ function renderHome() {
   const spotlightModels = spotlightKeys.map((key) => state.ideaByKey.get(key)).filter(Boolean);
 
   appEl.replaceChildren(
-    h(
-      "div",
-      { class: "wrap" },
-      h(
-        "section",
-        { class: "hero" },
-        h(
-          "div",
-          {},
-          h("p", { class: "page-kicker" }, "Charlie Munger (1924–2023) & Warren Buffett (1930–)"),
-          h(
-            "h1",
-            { id: "main-content", class: "hero-title", tabindex: "-1" },
+    h("div", { class: "canvas" },
+      h("section", { class: "hero" },
+        h("div", {},
+          h("p", { class: "page-kicker" }, "ALMANACK & LETTERS · 1951–2026"),
+          h("h1", { id: "main-content", class: "hero-title", tabindex: "-1" },
             state.lang === "en"
               ? ["Timeless wisdom to ", h("em", {}, "think clearly"), " & live well"]
               : ["Trí tuệ vượt thời gian để ", h("em", {}, "tư duy tỉnh táo"), " & sống vững vàng"]
           ),
-          h(
-            "p",
-            { class: "hero-lede" },
+          h("p", { class: "hero-lede" },
             t(
-              "Học hỏi 153 mô hình tư duy, 400 trích dẫn song ngữ Anh–Việt tinh hoa và tra cứu toàn văn 7,39 triệu từ từ hơn 75 năm thư cổ đông, bài giảng và phỏng vấn — dễ hiểu và áp dụng ngay vào đời sống.",
-              "Explore 153 mental models, 400 curated bilingual quotes, and full-text search across 7.39 million words spanning 75 years of letters, talks, and interviews."
+              "Đọc như một cuốn sách mở: 153 mô hình tư duy, 400 trích dẫn song ngữ Anh–Việt tinh hoa và đối thoại trực tiếp với kho 7,39 triệu từ của Charlie Munger & Warren Buffett.",
+              "Designed as an open reading desk: 153 mental models, 400 curated bilingual quotes, and full-text Q&A across 7.39 million words by Charlie Munger & Warren Buffett."
             )
           ),
           searchForm,
-          h(
-            "div",
-            { class: "starter-chips" },
+          h("div", { class: "starter-chips" },
             ...starters.map((s) =>
               h("button", { type: "button", class: "chip", onClick: () => { location.hash = `#/ask/${encodeURIComponent(s)}`; } }, s)
             )
           ),
-          h(
-            "div",
-            { class: "stat-strip" },
-            h("span", {}, h("strong", {}, nf(k.stats.total_docs)), ` ${t("tài liệu gốc", "original docs")}`),
+          h("div", { class: "stat-strip" },
+            h("span", {}, h("strong", {}, nf(k.stats.total_docs)), ` ${t("văn bản gốc", "original docs")}`),
             h("span", {}, h("strong", {}, "7,39M"), ` ${t("từ", "words")}`),
-            h("span", {}, h("strong", {}, String(k.stats.translated_ideas)), ` ${t("mô hình & chủ đề", "models & themes")}`),
+            h("span", {}, h("strong", {}, String(k.stats.translated_ideas)), ` ${t("mô hình & chủ đề", "models")}`),
             h("span", {}, h("strong", {}, String(k.stats.translated_quotes)), ` ${t("trích dẫn song ngữ", "bilingual quotes")}`),
             h("span", {}, h("strong", {}, String(k.stats.translated_people)), ` ${t("nhân vật", "people")}`)
           )
         ),
-        h(
-          "div",
-          { class: "hero-portraits" },
-          h(
-            "figure",
-            { class: "portrait-card" },
+        h("div", { class: "hero-portraits" },
+          h("figure", { class: "portrait-card" },
             h("img", { src: "./assets/munger-engraving.webp", alt: "Chân dung Charlie Munger", width: "989", height: "903" }),
             h("figcaption", {}, h("span", { class: "portrait-name" }, "Charlie Munger"), h("span", { class: "portrait-years" }, "1924–2023 · 480 docs"))
           ),
-          h(
-            "figure",
-            { class: "portrait-card" },
+          h("figure", { class: "portrait-card" },
             h("img", { src: "./assets/buffett-engraving.webp", alt: "Chân dung Warren Buffett", width: "989", height: "903" }),
             h("figcaption", {}, h("span", { class: "portrait-name" }, "Warren Buffett"), h("span", { class: "portrait-years" }, "1930– · 610 docs"))
           )
         )
       ),
 
-      h(
-        "section",
-        { class: "page-section" },
-        h(
-          "div",
-          { class: "section-head" },
-          h("h2", { class: "section-title" }, t("7 Trụ cột Tri thức", "7 Wisdom Pillars")),
-          h("a", { href: "#/pillars", class: "section-link" }, t("Xem tất cả 153 mô hình →", "Browse all 153 →"))
+      h("section", { class: "page-section" },
+        h("div", { class: "section-head" },
+          h("div", {},
+            h("p", { class: "page-kicker" }, t("Góc đọc sách song ngữ", "Daily Bilingual Reading")),
+            h("h2", { class: "section-title" }, t("Trang sách hôm nay", "Today's Reading Page"))
+          ),
+          h("a", { href: "#/ask", class: "section-link" }, t("Hỏi đáp cùng hai ông →", "Open Omaha Chat →"))
         ),
-        h(
-          "div",
-          { class: "pillar-grid" },
-          ...k.pillars.map((p) =>
-            h(
-              "a",
-              { href: `#/pillars/${p.id}`, class: "pillar-card" },
-              h("div", { class: "pillar-top" }, h("span", { class: "pillar-icon", "aria-hidden": "true" }, p.icon), h("span", { class: "pillar-count" }, `${p.idea_count} ${t("chủ đề", "topics")}`)),
-              h("h3", { class: "pillar-name" }, t(p.name_vi, p.name_en)),
+        dailyContainer
+      ),
+
+      h("section", { class: "page-section" },
+        h("div", { class: "section-head" },
+          h("div", {},
+            h("p", { class: "page-kicker" }, t("Mục lục 7 chương", "7 Chapters")),
+            h("h2", { class: "section-title" }, t("7 Trụ cột Tri thức", "7 Wisdom Pillars"))
+          ),
+          h("a", { href: "#/pillars", class: "section-link" }, t("Mở toàn bộ 153 mô hình →", "Browse all 153 →"))
+        ),
+        h("div", { class: "chapter-grid" },
+          ...k.pillars.map((p, idx) =>
+            h("a", { href: `#/pillars/${p.id}`, class: "chapter-card" },
+              h("div", { class: "chapter-top" },
+                h("span", { class: "chapter-roman" }, `${t("CHƯƠNG", "CH.")} ${ROMAN[idx] || idx + 1}`),
+                h("span", { class: "badge badge-neutral mono" }, `${p.idea_count} ${t("mô hình", "items")}`)
+              ),
+              h("h3", { class: "chapter-name" }, `${p.icon} ${t(p.name_vi, p.name_en)}`),
               state.lang === "both" ? h("p", { class: "card-subtitle", lang: "en" }, p.name_en) : null,
-              h("p", { class: "pillar-tagline" }, t(p.tagline_vi, p.tagline_en))
+              h("p", { class: "card-desc" }, t(p.tagline_vi, p.tagline_en))
             )
           )
         )
       ),
 
-      h(
-        "section",
-        { class: "page-section" },
-        h(
-          "div",
-          { class: "section-head" },
-          h("h2", { class: "section-title" }, t("Trích dẫn Song ngữ Tiêu biểu", "Featured Bilingual Quotes")),
-          h(
-            "button",
-            {
-              type: "button",
-              class: "btn btn-secondary btn-sm",
-              onClick: () => {
-                state.featuredPairIdx = (state.featuredPairIdx + 1) % Math.max(1, Math.min(mQuotes.length, bQuotes.length));
-                paintFeatured();
-              },
-            },
-            t("Xem cặp trích dẫn khác ↻", "Show another pair ↻")
-          )
-        ),
-        featContainer
-      ),
-
-      h(
-        "section",
-        { class: "page-section" },
-        h(
-          "div",
-          { class: "section-head" },
+      h("section", { class: "page-section" },
+        h("div", { class: "section-head" },
           h("h2", { class: "section-title" }, t("6 Hành trình Áp dụng vào Đời sống", "6 Practical Life Playbooks")),
-          h("a", { href: "#/playbooks", class: "section-link" }, t("Mở tất cả hành trình →", "Open playbooks →"))
+          h("a", { href: "#/playbooks", class: "section-link" }, t("Xem tất cả hành trình →", "Open all playbooks →"))
         ),
         h("div", { class: "playbook-grid" }, ...k.playbooks.map((pb) => playbookCard(pb)))
       ),
 
-      h(
-        "section",
-        { class: "page-section" },
-        h(
-          "div",
-          { class: "section-head" },
-          h("h2", { class: "section-title" }, t("Mô hình Tư duy Nên học trước", "Essential Mental Models")),
+      h("section", { class: "page-section" },
+        h("div", { class: "section-head" },
+          h("h2", { class: "section-title" }, t("Mô hình Tư duy Nên đọc trước", "Essential Mental Models")),
           h("a", { href: "#/pillars", class: "section-link" }, t("Khám phá toàn bộ →", "Explore all →"))
         ),
         h("div", { class: "model-grid" }, ...spotlightModels.map((m) => modelCard(m)))
@@ -747,215 +965,21 @@ function renderHome() {
   );
 }
 
-function playbookCard(pb) {
-  const checkedMap = state.playbookChecks[pb.id] || {};
-  const total = (pb.checklist_vi || []).length;
-  const done = Object.values(checkedMap).filter(Boolean).length;
-  const pct = total ? Math.round((done / total) * 100) : 0;
-  return h(
-    "a",
-    { href: `#/playbooks/${pb.id}`, class: "playbook-card" },
-    h("div", { class: "badges" }, h("span", { class: "badge badge-gold" }, `${pb.read_minutes} ${t("phút đọc", "min read")}`), h("span", { class: "badge badge-neutral" }, `${(pb.steps || []).length} ${t("bước", "steps")}`)),
-    h("h3", { class: "card-title" }, t(pb.title_vi, pb.title_en)),
-    h("p", { class: "card-desc" }, t(pb.subtitle_vi, pb.subtitle_en)),
-    h("div", { class: "playbook-progress-wrap" },
-      h("progress", { class: "progress-bar", max: "100", value: String(pct), "aria-label": t("Tiến độ thực hành", "Checklist progress") }),
-      h("span", { class: "muted text-xs" }, `${done}/${total} ${t("mục đã hoàn thành", "checklist items done")}`)
-    )
-  );
-}
-
-function renderPillars(selectedPillar = "") {
-  const k = state.knowledge;
-  const pObj = selectedPillar ? state.pillarById.get(selectedPillar) : null;
-  document.title = pObj ? `${t(pObj.name_vi, pObj.name_en)} | Munger · Buffett` : `${t("Mô hình & Chủ đề", "Models & Themes")} | Munger · Buffett`;
-
-  let archFilter = "all";
-  let kindFilter = "all";
-  let qFilter = "";
-
-  const grid = h("div", { class: "model-grid" });
-  const countEl = h("p", { class: "muted text-meta mb-md" });
-
-  const paint = () => {
-    const qNorm = stripVi(qFilter.trim());
-    const items = k.ideas.filter((it) => {
-      if (selectedPillar && it.pillar !== selectedPillar) return false;
-      if (archFilter !== "all" && it.archive !== archFilter) return false;
-      if (kindFilter === "model" && !it.is_model) return false;
-      if (kindFilter === "theme" && it.is_model) return false;
-      if (qNorm) {
-        const hay = stripVi(`${it.name_vi} ${it.name_en} ${it.desc_vi} ${it.simple_explainer_vi} ${(it.vi_keywords || []).join(" ")}`);
-        if (!qNorm.split(/\s+/).every((tok) => hay.includes(tok))) return false;
-      }
-      return true;
-    }).sort((a, b) => b.passage_count - a.passage_count);
-
-    countEl.textContent = `${nf(items.length)} ${t("mô hình & chủ đề", "models & themes")}`;
-    grid.replaceChildren(
-      ...(items.length
-        ? items.map((it) => modelCard(it))
-        : [h("div", { class: "empty-state" }, t("Không tìm thấy mô hình phù hợp. Hãy thử từ khóa ngắn hơn.", "No matching models found."))])
-    );
-  };
-
-  const searchField = h("input", {
-    id: "pillar-search",
-    type: "search",
-    class: "field field-grow",
-    placeholder: t("Lọc theo tên hoặc khái niệm (VD: lãi kép, lừa đảo, moats...)", "Filter by name or concept..."),
-    onInput: (e) => { qFilter = e.target.value; paint(); },
-  });
-  const archSel = h("select", { class: "field", "aria-label": t("Lọc theo tác giả", "Filter by author"), onChange: (e) => { archFilter = e.target.value; paint(); } },
-    h("option", { value: "all" }, t("Cả Munger & Buffett", "Both authors")),
-    h("option", { value: "munger" }, "Charlie Munger"),
-    h("option", { value: "buffett" }, "Warren Buffett")
-  );
-  const kindSel = h("select", { class: "field", "aria-label": t("Lọc theo loại", "Filter by type"), onChange: (e) => { kindFilter = e.target.value; paint(); } },
-    h("option", { value: "all" }, t("Mô hình & Chủ đề", "Models & Themes")),
-    h("option", { value: "model" }, t("Chỉ Mô hình tư duy", "Mental models only")),
-    h("option", { value: "theme" }, t("Chỉ Chủ đề thực tiễn", "Themes only"))
-  );
-
-  paint();
-
-  appEl.replaceChildren(
-    h(
-      "div",
-      { class: "wrap" },
-      h(
-        "div",
-        { class: "page-header" },
-        selectedPillar ? h("a", { href: "#/pillars", class: "crumb" }, `← ${t("Tất cả 7 trụ cột", "All 7 pillars")}`) : null,
-        h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, pObj ? `${pObj.icon} ${t(pObj.name_vi, pObj.name_en)}` : t("7 Trụ cột & 153 Mô hình Tư duy", "7 Pillars & 153 Mental Models")),
-        h("p", { class: "page-sub" }, pObj ? t(pObj.description_vi, pObj.description_en) : t("Mọi mô hình tư duy và chủ đề cốt lõi được phân loại rõ ràng, kèm giải thích dễ hiểu và cách áp dụng thực tế.", "Every core mental model and theme organized clearly with simple explainers and practical applications."))
-      ),
-      h(
-        "div",
-        { class: "starter-chips chips-top" },
-        h("a", { href: "#/pillars", class: `chip${!selectedPillar ? " chip-active" : ""}` }, `${t("Tất cả", "All")} (${k.ideas.length})`),
-        ...k.pillars.map((p) =>
-          h("a", { href: `#/pillars/${p.id}`, class: `chip${selectedPillar === p.id ? " chip-active" : ""}` }, `${p.icon} ${t(p.name_vi, p.name_en)} (${p.idea_count})`)
-        )
-      ),
-      h("div", { class: "filter-bar" }, h("label", { for: "pillar-search", class: "visually-hidden" }, t("Tìm mô hình", "Filter models")), searchField, archSel, kindSel),
-      countEl,
-      grid
-    )
-  );
-}
-
-function renderModelDetail(archive, slug) {
-  const it = state.ideaByKey.get(`${archive}:${slug}`);
-  if (!it) { renderNotFound(); return; }
-  const pillar = state.pillarById.get(it.pillar);
-  const curated = state.quotesByIdeaKey.get(it.key) || [];
-  const counterparts = (it.related_counterparts || []).map((k) => state.ideaByKey.get(k)).filter(Boolean);
-  document.title = `${t(it.name_vi, it.name_en)} | Munger · Buffett`;
-
-  const moreContainer = h("div", { class: "stack" });
-  const loadMoreBtn = h("button", {
-    type: "button",
-    class: "btn btn-secondary",
-    onClick: async () => {
-      loadMoreBtn.disabled = true;
-      loadMoreBtn.textContent = t("Đang tải từ kho gốc…", "Loading archive…");
-      try {
-        const resp = await fetch(`/api/model-passages/${encodeURIComponent(archive)}/${encodeURIComponent(slug)}?limit=10`);
-        if (!resp.ok) throw new Error();
-        const data = await resp.json();
-        moreContainer.replaceChildren(
-          h("p", { class: "muted text-note" }, `${t("Hiển thị", "Showing")} ${data.results.length} / ${nf(data.total)} ${t("đoạn trích tiếng Anh gốc", "original English passages")}`),
-          h("div", { class: "quote-grid" }, ...data.results.map((r) => rawCitationCard(r)))
-        );
-        loadMoreBtn.hidden = true;
-      } catch {
-        loadMoreBtn.disabled = false;
-        loadMoreBtn.textContent = t("Thử tải lại trích dẫn gốc", "Retry loading passages");
-      }
-    },
-  }, t(`Khám phá thêm trong ${nf(it.passage_count)} trích dẫn gốc (EN)`, `Explore more from ${nf(it.passage_count)} original passages`));
-
-  const appsVi = it.life_application_vi || [];
-  const appsEn = it.life_application_en || [];
-  const appItems = appsVi.map((vi, idx) =>
-    h(
-      "li",
-      { class: "action-item" },
-      h("span", { class: "action-num" }, String(idx + 1)),
-      h("div", {}, renderBilingualText(vi, appsEn[idx] || ""))
-    )
-  );
-
-  appEl.replaceChildren(
-    h(
-      "div",
-      { class: "wrap" },
-      h(
-        "div",
-        { class: "page-header" },
-        pillar ? h("a", { href: `#/pillars/${pillar.id}`, class: "crumb" }, `← ${pillar.icon} ${t(pillar.name_vi, pillar.name_en)}`) : h("a", { href: "#/pillars", class: "crumb" }, `← ${t("Tất cả mô hình", "All models")}`),
-        h("div", { class: "badges mb-xs" }, speakerBadge(it.archive), h("span", { class: "badge badge-gold" }, it.is_model ? t("Mô hình tư duy", "Mental Model") : t("Chủ đề cốt lõi", "Core Theme")), h("span", { class: "badge badge-neutral" }, `${nf(it.passage_count)} ${t("đoạn trích gốc", "passages")}`)),
-        h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, t(it.name_vi, it.name_en)),
-        state.lang === "both" ? h("p", { class: "page-sub serif-italic", lang: "en" }, it.name_en) : null
-      ),
-      h(
-        "div",
-        { class: "stack" },
-        h(
-          "section",
-          { class: "callout callout-explainer" },
-          h("h2", {}, t("Hiểu đơn giản trong 10 giây", "Simple Explanation")),
-          renderBilingualText(it.simple_explainer_vi, it.simple_explainer_en)
-        ),
-        h(
-          "section",
-          {},
-          h("h2", { class: "section-title mb-md" }, t("Cách áp dụng vào cuộc sống", "How to Apply in Daily Life")),
-          h("ol", { class: "action-list" }, ...appItems)
-        ),
-        h(
-          "section",
-          { class: "callout callout-trap" },
-          h("h2", {}, `⚠ ${t("Cái bẫy thường gặp", "Common Trap")}`),
-          renderBilingualText(it.common_trap_vi, it.common_trap_en)
-        ),
-        counterparts.length
-          ? h(
-              "section",
-              { class: "callout" },
-              h("h2", {}, t("Góc nhìn đối chiếu từ người đồng hành", "Companion Perspective")),
-              h("div", { class: "model-grid" }, ...counterparts.map((c) => modelCard(c)))
-            )
-          : null,
-        h(
-          "section",
-          { class: "page-section pb-0" },
-          h("h2", { class: "section-title mb-md" }, t("Trích dẫn Song ngữ Tinh hoa", "Curated Bilingual Quotes")),
-          curated.length
-            ? h("div", { class: "quote-grid" }, ...curated.map((q) => quoteCard(q)))
-            : h("p", { class: "muted" }, t("Chưa có trích dẫn dịch sẵn cho mục này. Nhấn nút bên dưới để đọc trích dẫn gốc.", "Click below to load original passages."))
-        ),
-        h("section", { class: "stack-sm" }, loadMoreBtn, moreContainer)
-      )
-    )
-  );
-}
-
+// ---------- VIEW 2: Ask / Chat (Phòng đối thoại Omaha) ----------
 function renderAsk(initialQuery = "") {
-  document.title = `${t("Hỏi & Tra cứu Tri thức", "Ask & Search Wisdom")} | Munger · Buffett`;
+  document.title = `${t("Trò chuyện cùng Munger & Buffett", "Omaha Chat & Q&A")} | Almanack & Letters`;
 
   const inputEl = h("textarea", {
     id: "ask-input",
     rows: "2",
     maxlength: "400",
-    placeholder: t("Đặt câu hỏi đời thường hoặc khái niệm đầu tư (VD: Có nên vay nợ để đầu tư? / Circle of competence là gì?)", "Ask a life/investing question or search any phrase..."),
+    placeholder: t("Đặt câu hỏi đời thường hoặc khái niệm đầu tư (VD: Có nên vay nợ để đầu tư? / Circle of competence là gì?)", "Ask a life or investing question..."),
   });
   inputEl.value = initialQuery;
 
-  const submitBtn = h("button", { type: "submit", class: "btn btn-primary" }, t("Tra cứu ngay", "Search now"));
+  const submitBtn = h("button", { type: "submit", class: "btn btn-primary" }, svgIcon("chat", 16), t("Gửi câu hỏi", "Send"));
   const turnstileBox = h("div", { id: "turnstile-mount", class: "turnstile-wrap", hidden: true });
-  const resultsEl = h("div", { class: "stack" });
+  const resultsEl = h("div", { class: "chat-stream" });
   const statusEl = h("p", { class: "muted text-meta" });
 
   const form = h(
@@ -974,34 +998,30 @@ function renderAsk(initialQuery = "") {
   );
   attachImeSafeEnter(inputEl, form);
 
-  const tabSmart = h("button", { type: "button", role: "tab", id: "tab-smart", "aria-selected": String(state.askMode === "smart"), dataset: { tab: "smart", panel: "panel-ask-note" } }, t("Hỏi-Đáp Thông minh (Miễn phí)", "Smart Bilingual Q&A"));
+  const tabSmart = h("button", { type: "button", role: "tab", id: "tab-smart", "aria-selected": String(state.askMode === "smart"), dataset: { tab: "smart", panel: "panel-ask-note" } }, t("Đối thoại cùng 2 ông", "Smart Bilingual Chat"));
   const tabSearch = h("button", { type: "button", role: "tab", id: "tab-search", "aria-selected": String(state.askMode === "search"), dataset: { tab: "search", panel: "panel-search-note" } }, t("Tìm toàn văn 7,39M từ", "Full-Text 7.39M Words"));
   const tabAi = h("button", { type: "button", role: "tab", id: "tab-ai", "aria-selected": String(state.askMode === "ai"), dataset: { tab: "ai", panel: "panel-ai-note" } }, t("Hỏi AI trực tiếp (RAG)", "Live AI RAG"));
-
   const tablist = h("div", { class: "tablist", role: "tablist", "aria-label": t("Chế độ tra cứu", "Query mode") }, tabSmart, tabSearch, tabAi);
 
   const panelSmart = h("div", { role: "tabpanel", id: "panel-ask-note", "aria-labelledby": "tab-smart", hidden: state.askMode !== "smart" },
-    h("div", { class: "tabpanel-inner muted text-note" }, t("Phân tích câu hỏi tiếng Việt hoặc tiếng Anh, ánh xạ sang mô hình tư duy phù hợp nhất, đối chiếu góc nhìn Munger vs Buffett và trích xuất dẫn chứng từ SQLite FTS5 — tức thì và không tốn phí API.", "Maps Vietnamese or English questions to mental models, Munger vs. Buffett perspectives, practical steps, and FTS5 citations instantaneously."))
+    h("div", { class: "tabpanel-note" }, t("Đặt câu hỏi tiếng Việt hoặc tiếng Anh để đối chiếu song song góc nhìn Charlie Munger (Slate Navy) vs Warren Buffett (Burgundy), rút 3 bước hành động thực tế và trích dẫn gốc FTS5 — tức thì, miễn phí.", "Ask in Vietnamese or English to compare Munger vs. Buffett side by side with actionable steps and FTS5 citations."))
   );
   const panelSearch = h("div", { role: "tabpanel", id: "panel-search-note", "aria-labelledby": "tab-search", hidden: state.askMode !== "search" },
-    h("div", { class: "tabpanel-inner muted text-note" }, t("Tìm kiếm chính xác cụm từ trong toàn bộ 126.361 đoạn trích gốc (tiếng Anh). Ví dụ: \"deserved trust\", lollapalooza, margin of safety, intrinsic value.", "Exact full-text search across all 126,361 original English passages."))
+    h("div", { class: "tabpanel-note" }, t("Tìm chính xác cụm từ trong 126.361 đoạn trích tiếng Anh gốc (VD: \"deserved trust\", lollapalooza, margin of safety, intrinsic value).", "Exact full-text search across 126,361 original English passages."))
   );
   const panelAi = h("div", { role: "tabpanel", id: "panel-ai-note", "aria-labelledby": "tab-ai", hidden: state.askMode !== "ai" },
-    h("div", { class: "tabpanel-inner muted text-note" },
+    h("div", { class: "tabpanel-note" },
       state.config.aiEnabled
-        ? t(`Đang bật Gemini RAG (${state.config.aiModel}). Còn lại ${state.config.dailyAiRemaining} lượt hôm nay. Câu trả lời chỉ bám sát trích dẫn gốc đã kiểm chứng.`, `Gemini RAG enabled (${state.config.aiModel}). ${state.config.dailyAiRemaining} daily calls remaining.`)
+        ? t(`Đang bật Gemini RAG (${state.config.aiModel}). Còn lại ${state.config.dailyAiRemaining} lượt hôm nay.`, `Gemini RAG enabled (${state.config.aiModel}). ${state.config.dailyAiRemaining} daily calls left.`)
         : state.config.turnstileEnabled
-        ? t("Chế độ AI trực tiếp (kèm khiên Turnstile Mức 2) đã sẵn sàng — chưa gắn GEMINI_API_KEY trên máy chủ (chạy `npx wrangler secret put GEMINI_API_KEY` để kích hoạt). Khi gửi câu hỏi, hệ thống tự động trả kết quả Hỏi-Đáp Thông minh.", "Live AI (with Turnstile Level 2 shield) is ready — GEMINI_API_KEY is not set yet. Falls back cleanly to Smart Q&A.")
-        : t("Chế độ AI trực tiếp chưa cấu hình GEMINI_API_KEY trên máy chủ (xem web/.env.example). Khi gửi câu hỏi, hệ thống sẽ tự động trả lời bằng Hỏi-Đáp Thông minh.", "Live AI is not configured yet (set GEMINI_API_KEY in web/.env). Falls back cleanly to Smart Q&A.")
+        ? t("Khiên Turnstile Mức 2 đã kích hoạt — GEMINI_API_KEY chưa gắn trên máy chủ (đặt bằng `wrangler secret put GEMINI_API_KEY`). Khi gửi, hệ thống tự động trả lời bằng chế độ Đối thoại Thông minh.", "Turnstile Level 2 shield is live — GEMINI_API_KEY is not set yet. Falls back cleanly to Smart Chat.")
+        : t("Live AI chưa cấu hình GEMINI_API_KEY trên máy chủ. Khi gửi, hệ thống tự động trả lời bằng chế độ Đối thoại Thông minh.", "Live AI is not configured yet. Falls back cleanly to Smart Chat.")
     )
   );
 
-  // Filters for full-text mode
   let sArchive = "all";
   let sScope = "principal";
-  const searchFilters = h(
-    "div",
-    { class: "filter-bar", hidden: state.askMode !== "search" },
+  const searchFilters = h("div", { class: "filter-bar", hidden: state.askMode !== "search" },
     h("select", { class: "field", "aria-label": t("Kho lưu trữ", "Archive"), onChange: (e) => { sArchive = e.target.value; } },
       h("option", { value: "all" }, t("Cả Munger & Buffett", "Both archives")),
       h("option", { value: "munger" }, "Charlie Munger"),
@@ -1024,32 +1044,30 @@ function renderAsk(initialQuery = "") {
   async function runAsk(q) {
     if (!q) { inputEl.focus(); return; }
     submitBtn.disabled = true;
-    statusEl.textContent = t("Đang tra cứu kho tri thức…", "Searching wisdom archive…");
-    resultsEl.replaceChildren();
+    saveRecentChat(q);
+    updateShell("ask");
+    statusEl.textContent = t("Đang lắng nghe kho tri thức…", "Consulting the archive…");
+    resultsEl.replaceChildren(
+      h("div", { class: "chat-user-row" }, h("div", { class: "chat-user-bubble" }, q))
+    );
     try {
       if (state.askMode === "search") {
         const params = new URLSearchParams({ q, archive: sArchive, scope: sScope, limit: "24" });
         const resp = await fetch(`/api/search?${params}`);
         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
         const data = await resp.json();
-        statusEl.textContent = `${t("Tìm thấy", "Found")} ${nf(data.total)} ${t("đoạn trích khớp với", "passages matching")} “${q}”`;
+        statusEl.textContent = `${t("Tìm thấy", "Found")} ${nf(data.total)} ${t("đoạn trích khớp", "matching passages")}`;
         announce(statusEl.textContent);
-        resultsEl.replaceChildren(
+        resultsEl.appendChild(
           data.results.length
             ? h("div", { class: "quote-grid" }, ...data.results.map((r) => rawCitationCard(r)))
-            : h("div", { class: "empty-state" }, t("Không tìm thấy kết quả. Hãy thử từ khóa tiếng Anh ngắn gọn hơn (VD: moat, trust, compounding).", "No exact matches. Try shorter English terms."))
+            : h("div", { class: "empty-state" }, t("Không tìm thấy kết quả. Hãy thử từ khóa tiếng Anh ngắn hơn.", "No exact matches."))
         );
       } else {
-        const payload = {
-          question: q,
-          lang: state.lang,
-          mode: state.askMode,
-          turnstileToken: state.turnstileToken || undefined,
-        };
         const resp = await fetch("/api/ask", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload),
+          body: JSON.stringify({ question: q, lang: state.lang, mode: state.askMode, turnstileToken: state.turnstileToken || undefined }),
         });
         const data = await resp.json();
         if (state.turnstileWidgetId !== null && window.turnstile?.reset) {
@@ -1058,20 +1076,20 @@ function renderAsk(initialQuery = "") {
         }
         if (!resp.ok) {
           if (data.fallback) {
-            statusEl.textContent = data.message || t("Hiển thị kết quả Hỏi-Đáp thông minh.", "Showing Smart Q&A result.");
-            paintSmartResult(resultsEl, data.fallback);
+            statusEl.textContent = data.message || t("Hiển thị kết quả Đối thoại Thông minh.", "Showing Smart Chat result.");
+            paintChatResponse(resultsEl, data.fallback);
             return;
           }
           throw new Error(data.error || `HTTP ${resp.status}`);
         }
         statusEl.textContent = data.mode === "ai"
           ? t(`Đã tổng hợp bằng Gemini RAG (${data.aiModel}).`, `Synthesized with Gemini RAG (${data.aiModel}).`)
-          : t(`Tìm thấy ${data.matchedModels.length} mô hình liên quan & ${data.archiveHits.length} dẫn chứng gốc.`, `Found ${data.matchedModels.length} related models & ${data.archiveHits.length} archive citations.`);
+          : t(`Tìm thấy ${data.matchedModels.length} mô hình liên quan & ${data.archiveHits.length} dẫn chứng gốc.`, `Found ${data.matchedModels.length} models & ${data.archiveHits.length} citations.`);
         announce(statusEl.textContent);
-        paintSmartResult(resultsEl, data);
+        paintChatResponse(resultsEl, data);
       }
     } catch (err) {
-      statusEl.textContent = `${t("Lỗi tra cứu", "Search error")}: ${err.message}`;
+      statusEl.textContent = `${t("Lỗi tra cứu", "Error")}: ${err.message}`;
     } finally {
       submitBtn.disabled = false;
     }
@@ -1087,74 +1105,40 @@ function renderAsk(initialQuery = "") {
   ];
 
   appEl.replaceChildren(
-    h(
-      "div",
-      { class: "wrap" },
-      h(
-        "div",
-        { class: "page-header" },
-        h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, t("Hỏi & Tra cứu Tri thức", "Ask & Search Wisdom")),
-        h("p", { class: "page-sub" }, t("Đặt câu hỏi bằng tiếng Việt hoặc tiếng Anh để đối chiếu cách Charlie Munger & Warren Buffett suy nghĩ và áp dụng vào tình huống thực tế của bạn.", "Ask in Vietnamese or English to compare Munger & Buffett perspectives and extract practical steps."))
+    h("div", { class: "canvas-reading" },
+      h("div", { class: "page-header" },
+        h("p", { class: "page-kicker" }, t("Phòng đối thoại Omaha", "Omaha Dialogue Room")),
+        h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, t("Trò chuyện cùng Munger & Buffett", "Chat with Munger & Buffett")),
+        h("p", { class: "page-sub" }, t("Đặt câu hỏi bằng tiếng Việt hoặc tiếng Anh để đối chiếu song song hai bộ óc vĩ đại nhất thế kỷ 20 và rút ra bước hành động cụ thể.", "Compare two great minds side by side and get practical steps grounded in original documents."))
       ),
       tablist,
       panelSmart,
       panelSearch,
       panelAi,
-      form,
       searchFilters,
-      turnstileBox,
-      h("div", { class: "starter-chips" }, ...starters.map((s) => h("button", { type: "button", class: "chip", onClick: () => { inputEl.value = s; runAsk(s); } }, s))),
       h("div", { class: "my-ask-status" }, statusEl),
-      resultsEl
+      resultsEl,
+      h("div", { class: "chat-composer-wrap" },
+        form,
+        turnstileBox,
+        h("div", { class: "starter-chips" },
+          ...starters.map((s) => h("button", { type: "button", class: "chip", onClick: () => { inputEl.value = s; runAsk(s); } }, s))
+        )
+      )
     )
   );
 
   if (initialQuery) runAsk(initialQuery);
 }
 
-function paintSmartResult(container, data) {
-  const sections = [];
-
+function paintChatResponse(container, data) {
   if (data.aiAnswer) {
     const aiBody = h("div", {});
     renderSafeMarkdownInto(aiBody, data.aiAnswer);
-    sections.push(
-      h(
-        "section",
-        { class: "ai-answer-box" },
-        h("p", { class: "page-kicker" }, `Gemini RAG · ${data.aiModel || ""}`),
+    container.appendChild(
+      h("section", { class: "ai-answer-box" },
+        h("p", { class: "page-kicker" }, svgIcon("sparkles", 14), ` Gemini RAG · ${data.aiModel || ""}`),
         aiBody
-      )
-    );
-  }
-
-  const actions = state.lang === "en" ? data.actionStepsEn : data.actionStepsVi;
-  if (actions?.length) {
-    sections.push(
-      h(
-        "section",
-        { class: "callout callout-explainer" },
-        h("h2", {}, t("Bước hành động áp dụng ngay", "Actionable Steps Right Now")),
-        h("ol", { class: "action-list mt-sm" },
-          ...actions.map((a, i) =>
-            h("li", { class: "action-item" },
-              h("span", { class: "action-num" }, String(i + 1)),
-              h("div", {},
-                h("strong", {}, `${a.modelNameVi || a.modelNameEn}: `),
-                a.text
-              )
-            )
-          )
-        )
-      )
-    );
-  }
-
-  if (data.matchedModels?.length) {
-    sections.push(
-      h("section", {},
-        h("h2", { class: "section-title mb-md" }, t("Mô hình Tư duy liên quan nhất", "Top Matching Mental Models")),
-        h("div", { class: "model-grid" }, ...data.matchedModels.map((m) => modelCard(m)))
       )
     );
   }
@@ -1165,43 +1149,71 @@ function paintSmartResult(container, data) {
   const bCit = data.buffettPerspective?.archiveCitations || [];
 
   if (mCur.length || mCit.length || bCur.length || bCit.length) {
-    sections.push(
-      h("section", {},
-        h("h2", { class: "section-title mb-md" }, t("Đối chiếu góc nhìn: Charlie Munger vs Warren Buffett", "Munger vs. Buffett Perspective")),
-        h(
-          "div",
-          { class: "perspective-grid" },
-          h("div", { class: "perspective-col" },
-            h("div", { class: "perspective-head" }, h("img", { src: "./assets/munger-engraving-face.webp", alt: "", class: "quote-avatar" }), h("h3", {}, "Charlie Munger")),
-            ...(mCur.slice(0, 2).map((q) => quoteCard(q))),
-            ...(mCit.slice(0, 2).map((c) => rawCitationCard(c))),
-            (!mCur.length && !mCit.length) ? h("p", { class: "muted" }, t("Chưa có trích dẫn Munger khớp trực tiếp.", "No direct Munger hits.")) : null
+    container.appendChild(
+      h("section", { class: "chat-voices-grid" },
+        h("div", { class: "voice-panel is-munger" },
+          h("div", { class: "voice-head" },
+            h("img", { src: "./assets/munger-engraving-face.webp", alt: "", class: "quote-avatar", width: "40", height: "40" }),
+            h("div", {},
+              h("div", { class: "voice-title" }, "Charlie Munger"),
+              h("span", { class: "badge badge-munger" }, t("Đa ngành & Đảo ngược", "Latticework & Inversion"))
+            )
           ),
-          h("div", { class: "perspective-col" },
-            h("div", { class: "perspective-head" }, h("img", { src: "./assets/buffett-engraving-face.webp", alt: "", class: "quote-avatar" }), h("h3", {}, "Warren Buffett")),
-            ...(bCur.slice(0, 2).map((q) => quoteCard(q))),
-            ...(bCit.slice(0, 2).map((c) => rawCitationCard(c))),
-            (!bCur.length && !bCit.length) ? h("p", { class: "muted" }, t("Chưa có trích dẫn Buffett khớp trực tiếp.", "No direct Buffett hits.")) : null
+          ...mCur.slice(0, 2).map((q) => quoteCard(q)),
+          ...mCit.slice(0, 2).map((c) => rawCitationCard(c)),
+          (!mCur.length && !mCit.length) ? h("p", { class: "muted text-sm" }, t("Chưa có trích dẫn Munger khớp trực tiếp.", "No direct Munger hits.")) : null
+        ),
+        h("div", { class: "voice-panel is-buffett" },
+          h("div", { class: "voice-head" },
+            h("img", { src: "./assets/buffett-engraving-face.webp", alt: "", class: "quote-avatar", width: "40", height: "40" }),
+            h("div", {},
+              h("div", { class: "voice-title" }, "Warren Buffett"),
+              h("span", { class: "badge badge-buffett" }, t("Lãi kép & Biên an toàn", "Compounding & Moats"))
+            )
+          ),
+          ...bCur.slice(0, 2).map((q) => quoteCard(q)),
+          ...bCit.slice(0, 2).map((c) => rawCitationCard(c)),
+          (!bCur.length && !bCit.length) ? h("p", { class: "muted text-sm" }, t("Chưa có trích dẫn Buffett khớp trực tiếp.", "No direct Buffett hits.")) : null
+        )
+      )
+    );
+  }
+
+  const actions = state.lang === "en" ? data.actionStepsEn : data.actionStepsVi;
+  if (actions?.length) {
+    container.appendChild(
+      h("section", { class: "stack-sm" },
+        h("h2", { class: "section-title" }, t("3 bước áp dụng ngay hôm nay", "Actionable Steps")),
+        h("div", { class: "steps-three-grid" },
+          ...actions.slice(0, 3).map((a, i) =>
+            h("article", { class: "step-card" },
+              h("span", { class: "step-num" }, String(i + 1)),
+              h("strong", {}, a.modelNameVi || a.modelNameEn || ""),
+              h("p", { class: "text-sm" }, a.text)
+            )
           )
         )
       )
     );
   }
 
-  if (data.matchedPlaybooks?.length) {
-    sections.push(
-      h("section", {},
-        h("h2", { class: "section-title mb-md" }, t("Hành trình thực hành gợi ý", "Suggested Life Playbooks")),
-        h("div", { class: "playbook-grid" }, ...data.matchedPlaybooks.map((pb) => playbookCard(pb)))
+  if (data.matchedModels?.length) {
+    container.appendChild(
+      h("section", { class: "stack-sm" },
+        h("h2", { class: "section-title" }, t("Mô hình tư duy liên quan", "Related Mental Models")),
+        h("div", { class: "model-grid" }, ...data.matchedModels.map((m) => modelCard(m)))
       )
     );
   }
 
-  if (!sections.length) {
-    sections.push(h("div", { class: "empty-state" }, t("Không tìm thấy mô hình tương ứng. Bạn có thể chuyển sang tab 'Tìm toàn văn 7,39M từ' để tra trực tiếp từ khóa tiếng Anh.", "No direct model match. Try the Full-Text Search tab.")));
+  if (data.matchedPlaybooks?.length) {
+    container.appendChild(
+      h("section", { class: "stack-sm" },
+        h("h2", { class: "section-title" }, t("Hành trình thực hành gợi ý", "Suggested Life Playbooks")),
+        h("div", { class: "playbook-grid" }, ...data.matchedPlaybooks.map((pb) => playbookCard(pb)))
+      )
+    );
   }
-
-  container.replaceChildren(...sections);
 }
 
 function ensureTurnstileRendered(mountEl) {
@@ -1231,98 +1243,352 @@ function ensureTurnstileRendered(mountEl) {
   }).catch(() => { /* fail-closed on backend */ });
 }
 
-function renderPlaybooks(selectedId = "") {
-  const k = state.knowledge;
-  if (!selectedId) {
-    document.title = `${t("6 Hành trình Sống", "6 Life Playbooks")} | Munger · Buffett`;
-    appEl.replaceChildren(
-      h("div", { class: "wrap" },
-        h("div", { class: "page-header" },
-          h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, t("6 Hành trình Áp dụng vào Cuộc sống", "6 Practical Life Playbooks")),
-          h("p", { class: "page-sub" }, t("Mỗi hành trình là một bản hướng dẫn từng bước kết nối các mô hình tư duy của Munger & Buffett với quyết định thật trong công việc, tài chính và hạnh phúc cá nhân.", "Step-by-step guides connecting Munger & Buffett mental models to everyday decisions."))
-        ),
-        h("div", { class: "playbook-grid" }, ...k.playbooks.map((pb) => playbookCard(pb)))
+// ---------- VIEW 3: 7 Pillars & 153 Models (Master-Detail on Desktop) ----------
+function buildModelDetailContent(it) {
+  const pillar = state.pillarById.get(it.pillar);
+  const curated = state.quotesByIdeaKey.get(it.key) || [];
+  const counterparts = (it.related_counterparts || []).map((k) => state.ideaByKey.get(k)).filter(Boolean);
+
+  const moreContainer = h("div", { class: "stack-sm" });
+  const loadMoreBtn = h("button", {
+    type: "button",
+    class: "btn btn-secondary btn-sm",
+    onClick: async () => {
+      loadMoreBtn.disabled = true;
+      loadMoreBtn.textContent = t("Đang tải từ kho D1…", "Loading archive…");
+      try {
+        const resp = await fetch(`/api/model-passages/${encodeURIComponent(it.archive)}/${encodeURIComponent(it.slug)}?limit=10`);
+        if (!resp.ok) throw new Error();
+        const data = await resp.json();
+        moreContainer.replaceChildren(
+          h("p", { class: "muted text-xs tabular" }, `${t("Hiển thị", "Showing")} ${data.results.length} / ${nf(data.total)} ${t("đoạn trích tiếng Anh gốc", "original passages")}`),
+          h("div", { class: "quote-grid" }, ...data.results.map((r) => rawCitationCard(r)))
+        );
+        loadMoreBtn.hidden = true;
+      } catch {
+        loadMoreBtn.disabled = false;
+        loadMoreBtn.textContent = t("Thử tải lại trích dẫn gốc", "Retry");
+      }
+    },
+  }, svgIcon("book", 14), t(`Tải thêm từ ${nf(it.passage_count)} đoạn trích gốc (EN)`, `Load from ${nf(it.passage_count)} passages`));
+
+  const appsVi = it.life_application_vi || [];
+  const appsEn = it.life_application_en || [];
+
+  return h("div", { class: "stack-md" },
+    h("div", { class: "stack-sm" },
+      h("div", { class: "badges" },
+        speakerBadge(it.archive),
+        h("span", { class: "badge badge-gold" }, it.is_model ? t("Mô hình tư duy", "Mental Model") : t("Chủ đề", "Theme")),
+        pillar ? h("span", { class: "badge badge-neutral" }, `${pillar.icon} ${t(pillar.name_vi, pillar.name_en)}`) : null,
+        h("span", { class: "badge badge-neutral mono" }, `${nf(it.passage_count)}`)
+      ),
+      h("h2", { class: "page-title" }, t(it.name_vi, it.name_en)),
+      state.lang === "both" ? h("p", { class: "muted serif-italic", lang: "en" }, it.name_en) : null,
+      h("div", { class: "detail-actions" },
+        h("a", {
+          href: `#/ask/${encodeURIComponent(t(it.name_vi, it.name_en))}`,
+          class: "btn btn-primary btn-sm",
+        }, svgIcon("chat", 14), t(`Hỏi ${it.archive === "munger" ? "Munger" : "Buffett"} về mô hình này`, "Ask about this model"))
       )
+    ),
+    h("section", { class: "callout callout-explainer" },
+      h("h3", {}, t("Hiểu đơn giản trong 10 giây", "Simple Explanation")),
+      renderBilingualText(it.simple_explainer_vi, it.simple_explainer_en)
+    ),
+    h("section", { class: "callout callout-apply" },
+      h("h3", {}, t("Cách áp dụng vào cuộc sống", "How to Apply")),
+      h("ol", { class: "action-list mt-sm" },
+        ...appsVi.map((vi, idx) =>
+          h("li", { class: "action-item" },
+            h("span", { class: "action-num" }, String(idx + 1)),
+            h("div", {}, renderBilingualText(vi, appsEn[idx] || ""))
+          )
+        )
+      )
+    ),
+    h("section", { class: "callout callout-trap" },
+      h("h3", {}, svgIcon("alert", 16), ` ${t("Cái bẫy thường gặp", "Common Trap")}`),
+      renderBilingualText(it.common_trap_vi, it.common_trap_en)
+    ),
+    counterparts.length
+      ? h("section", { class: "stack-sm" },
+          h("h3", {}, t("Góc nhìn đối chiếu từ người đồng hành", "Companion Perspective")),
+          h("div", { class: "badges" },
+            ...counterparts.map((c) => h("a", { href: `#/model/${c.archive}/${c.slug}`, class: "chip" }, `${c.archive === "munger" ? "Munger" : "Buffett"}: ${t(c.name_vi, c.name_en)}`))
+          )
+        )
+      : null,
+    h("section", { class: "stack-sm" },
+      h("h3", {}, t("Trích dẫn Song ngữ Tinh hoa", "Curated Bilingual Quotes")),
+      curated.length
+        ? h("div", { class: "quote-grid" }, ...curated.map((q) => quoteCard(q)))
+        : h("p", { class: "muted text-sm" }, t("Chưa có trích dẫn dịch sẵn cho mục này. Nhấn nút bên dưới để đọc trích dẫn gốc.", "Click below to load original passages."))
+    ),
+    h("section", { class: "stack-sm" }, loadMoreBtn, moreContainer)
+  );
+}
+
+function renderPillars(selectedPillar = "", selectedModelKey = "") {
+  const k = state.knowledge;
+  state.activePillarId = selectedPillar;
+  const pObj = selectedPillar ? state.pillarById.get(selectedPillar) : null;
+  document.title = pObj ? `${t(pObj.name_vi, pObj.name_en)} | Almanack & Letters` : `${t("7 Trụ cột & 153 Mô hình", "7 Pillars & 153 Models")} | Almanack & Letters`;
+
+  let archFilter = "all";
+  let kindFilter = "all";
+  let qFilter = "";
+  let currentKey = selectedModelKey;
+
+  const listEl = h("div", { class: "master-scroll" });
+  const detailEl = h("div", { class: "detail-sticky only-desktop-detail" });
+  const countEl = h("p", { class: "muted text-xs tabular" });
+
+  const paintDetail = (it) => {
+    if (!it) {
+      detailEl.replaceChildren(h("div", { class: "empty-state" }, t("Chọn một mô hình bên trái để đọc chi tiết.", "Select a model on the left to inspect.")));
+      return;
+    }
+    detailEl.replaceChildren(buildModelDetailContent(it));
+  };
+
+  const paintList = () => {
+    const qNorm = stripVi(qFilter.trim());
+    const items = k.ideas.filter((it) => {
+      if (selectedPillar && it.pillar !== selectedPillar) return false;
+      if (archFilter !== "all" && it.archive !== archFilter) return false;
+      if (kindFilter === "model" && !it.is_model) return false;
+      if (kindFilter === "theme" && it.is_model) return false;
+      if (qNorm) {
+        const hay = stripVi(`${it.name_vi} ${it.name_en} ${it.desc_vi} ${it.simple_explainer_vi} ${(it.vi_keywords || []).join(" ")}`);
+        if (!qNorm.split(/\s+/).every((tok) => hay.includes(tok))) return false;
+      }
+      return true;
+    }).sort((a, b) => b.passage_count - a.passage_count);
+
+    countEl.textContent = `${nf(items.length)} ${t("mô hình & chủ đề", "models & themes")}`;
+    if (!items.length) {
+      listEl.replaceChildren(h("div", { class: "empty-state" }, t("Không tìm thấy mô hình phù hợp.", "No matching models.")));
+      paintDetail(null);
+      return;
+    }
+
+    if (!currentKey || !items.some((x) => x.key === currentKey)) {
+      currentKey = items[0].key;
+    }
+    const activeItem = items.find((x) => x.key === currentKey) || items[0];
+
+    listEl.replaceChildren(
+      ...items.map((it) => {
+        const isSel = it.key === currentKey;
+        return h("button", {
+          type: "button",
+          class: `master-item${isSel ? " is-selected" : ""}`,
+          onClick: () => {
+            if (!DESKTOP_MQ.matches) {
+              location.hash = `#/model/${it.archive}/${it.slug}`;
+              return;
+            }
+            currentKey = it.key;
+            state.activeModelKey = it.key;
+            paintList();
+          },
+        },
+        h("div", { class: "badges" },
+          speakerBadge(it.archive),
+          it.is_model ? h("span", { class: "badge badge-gold" }, t("Mô hình", "Model")) : null
+        ),
+        h("span", { class: "master-item-title" }, t(it.name_vi, it.name_en)),
+        h("span", { class: "master-item-meta" }, `${nf(it.passage_count)} ${t("đoạn trích", "passages")}`)
+        );
+      })
     );
+
+    paintDetail(activeItem);
+  };
+
+  const searchField = h("input", {
+    id: "pillar-search",
+    type: "search",
+    class: "field field-grow",
+    placeholder: t("Lọc nhanh theo tên hoặc khái niệm...", "Filter by name or concept..."),
+    onInput: (e) => { qFilter = e.target.value; paintList(); },
+  });
+  const archSel = h("select", { class: "field", "aria-label": t("Tác giả", "Author"), onChange: (e) => { archFilter = e.target.value; paintList(); } },
+    h("option", { value: "all" }, t("Cả hai ông", "Both authors")),
+    h("option", { value: "munger" }, "Charlie Munger"),
+    h("option", { value: "buffett" }, "Warren Buffett")
+  );
+  const kindSel = h("select", { class: "field", "aria-label": t("Loại", "Type"), onChange: (e) => { kindFilter = e.target.value; paintList(); } },
+    h("option", { value: "all" }, t("Tất cả loại", "Models & Themes")),
+    h("option", { value: "model" }, t("Chỉ Mô hình", "Models only")),
+    h("option", { value: "theme" }, t("Chỉ Chủ đề", "Themes only"))
+  );
+
+  paintList();
+
+  appEl.replaceChildren(
+    h("div", { class: "canvas" },
+      h("div", { class: "page-header" },
+        h("p", { class: "page-kicker" }, t("Mạng lưới mô hình tư duy", "Mental Model Latticework")),
+        h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, pObj ? `${pObj.icon} ${t(pObj.name_vi, pObj.name_en)}` : t("7 Trụ cột & 153 Mô hình Tư duy", "7 Pillars & 153 Mental Models")),
+        h("p", { class: "page-sub" }, pObj ? t(pObj.description_vi, pObj.description_en) : t("Chọn một trụ cột và mô hình bên trái để đọc giải thích 10 giây, cái bẫy thường gặp và 3 bước áp dụng thực tế ngay bên phải.", "Browse models on the left and read concise explainers, traps, and applications on the right."))
+      ),
+      h("div", { class: "starter-chips chips-top" },
+        h("a", { href: "#/pillars", class: `chip${!selectedPillar ? " chip-active" : ""}` }, `${t("Tất cả", "All")} (${k.ideas.length})`),
+        ...k.pillars.map((p) =>
+          h("a", { href: `#/pillars/${p.id}`, class: `chip${selectedPillar === p.id ? " chip-active" : ""}` }, `${p.icon} ${t(p.name_vi, p.name_en)} (${p.idea_count})`)
+        )
+      ),
+      h("div", { class: "filter-bar" }, h("label", { for: "pillar-search", class: "visually-hidden" }, t("Tìm mô hình", "Filter models")), searchField, archSel, kindSel, countEl),
+      h("div", { class: "split-pane" }, listEl, detailEl)
+    )
+  );
+}
+
+function renderModelDetail(archive, slug) {
+  const it = state.ideaByKey.get(`${archive}:${slug}`);
+  if (!it) { renderNotFound(); return; }
+  if (DESKTOP_MQ.matches) {
+    state.activePillarId = it.pillar || "";
+    updateShell("pillars");
+    renderPillars(it.pillar || "", it.key);
     return;
   }
+  document.title = `${t(it.name_vi, it.name_en)} | Almanack & Letters`;
+  const pillar = state.pillarById.get(it.pillar);
+  appEl.replaceChildren(
+    h("div", { class: "canvas" },
+      h("a", { href: pillar ? `#/pillars/${pillar.id}` : "#/pillars", class: "crumb" }, svgIcon("arrowLeft", 15), pillar ? t(pillar.name_vi, pillar.name_en) : t("Tất cả mô hình", "All models")),
+      buildModelDetailContent(it)
+    )
+  );
+}
 
-  const pb = k.playbooks.find((x) => x.id === selectedId);
-  if (!pb) { renderNotFound(); return; }
-  document.title = `${t(pb.title_vi, pb.title_en)} | Munger · Buffett`;
-
+// ---------- VIEW 4: 6 Life Playbooks (Master-Detail on Desktop) ----------
+function buildPlaybookDetailContent(pb) {
   const checks = state.playbookChecks[pb.id] || {};
   const listVi = pb.checklist_vi || [];
   const listEn = pb.checklist_en || [];
-  const progText = h("span", { class: "muted text-sm" });
-  const progBar = h("progress", { class: "progress-bar mb-md", max: "100", value: "0", "aria-label": t("Tiến độ thực hành", "Checklist progress") });
+  const progText = h("span", { class: "muted text-xs tabular" });
+  const progBar = h("progress", { class: "progress-bar mb-sm", max: "100", value: "0", "aria-label": t("Tiến độ thực hành", "Checklist progress") });
 
   const updateProg = () => {
     const done = Object.values(state.playbookChecks[pb.id] || {}).filter(Boolean).length;
     const pct = listVi.length ? Math.round((done / listVi.length) * 100) : 0;
     progBar.value = pct;
-    progText.textContent = `${done}/${listVi.length} ${t("mục đã hoàn thành", "completed")} (${pct}%)`;
+    progText.textContent = `${done}/${listVi.length} ${t("hoàn thành", "done")} (${pct}%)`;
   };
   updateProg();
 
-  appEl.replaceChildren(
-    h("div", { class: "wrap" },
-      h("div", { class: "page-header" },
-        h("a", { href: "#/playbooks", class: "crumb" }, `← ${t("Tất cả hành trình", "All playbooks")}`),
-        h("div", { class: "badges mb-xs" }, h("span", { class: "badge badge-gold" }, `${pb.read_minutes} ${t("phút đọc", "min read")}`), h("span", { class: "badge badge-neutral" }, t(pb.audience_vi, pb.audience_en))),
-        h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, t(pb.title_vi, pb.title_en)),
-        h("p", { class: "page-sub" }, t(pb.subtitle_vi, pb.subtitle_en))
+  return h("div", { class: "stack-md" },
+    h("div", { class: "stack-sm" },
+      h("div", { class: "badges" },
+        h("span", { class: "badge badge-gold mono" }, `${pb.read_minutes} ${t("phút đọc", "min read")}`),
+        h("span", { class: "badge badge-neutral" }, t(pb.audience_vi, pb.audience_en))
       ),
-      h("div", { class: "stack" },
-        h("section", {},
-          h("h2", { class: "section-title mb-md" }, t("Lộ trình từng bước", "Step-by-Step Guide")),
-          h("ol", { class: "action-list" },
-            ...(pb.steps || []).map((st, idx) =>
-              h("li", { class: "action-item" },
-                h("span", { class: "action-num" }, String(idx + 1)),
-                h("div", { class: "stack-sm" },
-                  h("h3", { class: "step-heading" }, t(st.title_vi, st.title_en)),
-                  renderBilingualText(st.action_vi, st.action_en),
-                  (st.idea_keys || []).length
-                    ? h("div", { class: "badges" }, ...st.idea_keys.map((ik) => {
-                        const it = state.ideaByKey.get(ik);
-                        return it ? h("a", { href: `#/model/${it.archive}/${it.slug}`, class: "chip" }, t(it.name_vi, it.name_en)) : null;
-                      }))
-                    : null
-                )
-              )
+      h("h2", { class: "page-title" }, t(pb.title_vi, pb.title_en)),
+      h("p", { class: "muted" }, t(pb.subtitle_vi, pb.subtitle_en))
+    ),
+    h("section", { class: "stack-sm" },
+      h("h3", {}, t("Lộ trình từng bước", "Step-by-Step Guide")),
+      h("ol", { class: "action-list" },
+        ...(pb.steps || []).map((st, idx) =>
+          h("li", { class: "action-item" },
+            h("span", { class: "action-num" }, String(idx + 1)),
+            h("div", { class: "stack-sm" },
+              h("h4", { class: "step-heading" }, t(st.title_vi, st.title_en)),
+              renderBilingualText(st.action_vi, st.action_en),
+              (st.idea_keys || []).length
+                ? h("div", { class: "badges" }, ...st.idea_keys.map((ik) => {
+                    const it = state.ideaByKey.get(ik);
+                    return it ? h("a", { href: `#/model/${it.archive}/${it.slug}`, class: "chip" }, t(it.name_vi, it.name_en)) : null;
+                  }))
+                : null
             )
           )
-        ),
-        h("section", { class: "callout" },
-          h("div", { class: "section-head mb-sm" }, h("h2", {}, t("Checklist Thực hành Cá nhân", "Personal Action Checklist")), progText),
-          progBar,
-          h("ul", { class: "checklist" },
-            ...listVi.map((itemVi, idx) => {
-              const id = `chk-${pb.id}-${idx}`;
-              const cb = h("input", {
-                id,
-                type: "checkbox",
-                checked: Boolean(checks[idx]),
-                onChange: (e) => {
-                  state.playbookChecks[pb.id] = state.playbookChecks[pb.id] || {};
-                  state.playbookChecks[pb.id][idx] = e.target.checked;
-                  writeStorage("mb-playbooks", JSON.stringify(state.playbookChecks));
-                  updateProg();
-                },
-              });
-              return h("li", {}, h("label", { for: id }, cb, h("span", {}, t(itemVi, listEn[idx] || itemVi))));
-            })
-          )
         )
+      )
+    ),
+    h("section", { class: "callout callout-apply" },
+      h("div", { class: "toolbar-inline" }, h("h3", {}, t("Checklist Thực hành Cá nhân", "Action Checklist")), progText),
+      progBar,
+      h("ul", { class: "checklist" },
+        ...listVi.map((itemVi, idx) => {
+          const id = `chk-${pb.id}-${idx}`;
+          const cb = h("input", {
+            id,
+            type: "checkbox",
+            checked: Boolean(checks[idx]),
+            onChange: (e) => {
+              state.playbookChecks[pb.id] = state.playbookChecks[pb.id] || {};
+              state.playbookChecks[pb.id][idx] = e.target.checked;
+              writeStorage("mb-playbooks", JSON.stringify(state.playbookChecks));
+              updateProg();
+            },
+          });
+          return h("li", {}, h("label", { for: id }, cb, h("span", {}, t(itemVi, listEn[idx] || itemVi))));
+        })
       )
     )
   );
 }
 
+function renderPlaybooks(selectedId = "") {
+  const k = state.knowledge;
+  if (!DESKTOP_MQ.matches && selectedId) {
+    const pb = k.playbooks.find((x) => x.id === selectedId);
+    if (!pb) { renderNotFound(); return; }
+    document.title = `${t(pb.title_vi, pb.title_en)} | Almanack & Letters`;
+    appEl.replaceChildren(
+      h("div", { class: "canvas" },
+        h("a", { href: "#/playbooks", class: "crumb" }, svgIcon("arrowLeft", 15), t("Tất cả hành trình", "All playbooks")),
+        buildPlaybookDetailContent(pb)
+      )
+    );
+    return;
+  }
+
+  document.title = `${t("6 Hành trình Áp dụng", "6 Life Playbooks")} | Almanack & Letters`;
+  let activeId = selectedId || k.playbooks[0]?.id || "";
+  const listEl = h("div", { class: "master-scroll" });
+  const detailEl = h("div", { class: "detail-sticky only-desktop-detail" });
+
+  const paint = () => {
+    const activePb = k.playbooks.find((x) => x.id === activeId) || k.playbooks[0];
+    listEl.replaceChildren(
+      ...k.playbooks.map((pb) =>
+        playbookCard(pb, {
+          asButton: true,
+          selected: pb.id === activePb?.id,
+          onClick: () => {
+            if (!DESKTOP_MQ.matches) { location.hash = `#/playbooks/${pb.id}`; return; }
+            activeId = pb.id;
+            paint();
+          },
+        })
+      )
+    );
+    if (activePb) detailEl.replaceChildren(buildPlaybookDetailContent(activePb));
+  };
+  paint();
+
+  appEl.replaceChildren(
+    h("div", { class: "canvas" },
+      h("div", { class: "page-header" },
+        h("p", { class: "page-kicker" }, t("Hướng dẫn thực hành", "Practical Guides")),
+        h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, t("6 Hành trình Áp dụng vào Cuộc sống", "6 Practical Life Playbooks")),
+        h("p", { class: "page-sub" }, t("Mỗi hành trình kết nối các mô hình tư duy cốt lõi với quyết định thật về tài chính, sự nghiệp và hạnh phúc — kèm checklist lưu tự động trên trình duyệt.", "Step-by-step guides connecting mental models to everyday decisions with persisted checklists."))
+      ),
+      h("div", { class: "split-pane" }, listEl, detailEl)
+    )
+  );
+}
+
+// ---------- VIEW 5: Glossary & 178 People ----------
 function renderGlossary() {
   const k = state.knowledge;
-  document.title = `${t("Từ điển & Nhân vật", "Glossary & People")} | Munger · Buffett`;
+  document.title = `${t("Từ điển & Nhân vật", "Glossary & People")} | Almanack & Letters`;
 
   let gQuery = "";
   let pQuery = "";
@@ -1333,10 +1599,7 @@ function renderGlossary() {
 
   const paintGlossary = () => {
     const q = stripVi(gQuery.trim());
-    const items = (k.glossary || []).filter((g) => {
-      if (!q) return true;
-      return stripVi(`${g.term_vi} ${g.term_en} ${g.short_def_vi} ${g.short_def_en}`).includes(q);
-    });
+    const items = (k.glossary || []).filter((g) => !q || stripVi(`${g.term_vi} ${g.term_en} ${g.short_def_vi} ${g.short_def_en}`).includes(q));
     gGrid.replaceChildren(
       ...(items.length
         ? items.map((g) =>
@@ -1356,7 +1619,7 @@ function renderGlossary() {
                 : null
             )
           )
-        : [h("div", { class: "empty-state" }, t("Không tìm thấy thuật ngữ phù hợp.", "No matching glossary terms."))])
+        : [h("div", { class: "empty-state" }, t("Không tìm thấy thuật ngữ phù hợp.", "No matching terms."))])
     );
   };
 
@@ -1364,8 +1627,7 @@ function renderGlossary() {
     const q = stripVi(pQuery.trim());
     const items = (k.people || []).filter((p) => {
       if (pCat !== "all" && p.category !== pCat) return false;
-      if (!q) return true;
-      return stripVi(`${p.name} ${p.role_vi} ${p.desc_vi} ${p.desc_en}`).includes(q);
+      return !q || stripVi(`${p.name} ${p.role_vi} ${p.desc_vi} ${p.desc_en}`).includes(q);
     }).sort((a, b) => b.passage_count - a.passage_count);
     pGrid.replaceChildren(
       ...(items.length
@@ -1375,7 +1637,7 @@ function renderGlossary() {
               h("h3", { class: "card-title" }, p.name),
               h("p", { class: "card-desc" }, t(p.desc_vi, p.desc_en)),
               h("div", { class: "card-foot" },
-                h("span", {}, `${nf(p.passage_count)} ${t("đoạn nhắc đến", "passages")}`),
+                h("span", { class: "tabular" }, `${nf(p.passage_count)} ${t("lần nhắc", "mentions")}`),
                 h("span", { class: "accent-cta" }, t("Xem trích dẫn →", "View →"))
               )
             )
@@ -1385,21 +1647,21 @@ function renderGlossary() {
   };
 
   const tabGloss = h("button", { type: "button", role: "tab", id: "tab-gloss", "aria-selected": "true", dataset: { tab: "gloss", panel: "panel-gloss" } }, `${t("Từ điển thuật ngữ", "Glossary")} (${k.glossary.length})`);
-  const tabPeople = h("button", { type: "button", role: "tab", id: "tab-people", "aria-selected": "false", dataset: { tab: "people", panel: "panel-people" } }, `${t("178 Nhân vật", "178 People")} (${k.people.length})`);
+  const tabPeople = h("button", { type: "button", role: "tab", id: "tab-people", "aria-selected": "false", dataset: { tab: "people", panel: "panel-people" } }, `${t("178 Nhân vật ảnh hưởng", "178 Influential People")} (${k.people.length})`);
   const tablist = h("div", { class: "tablist", role: "tablist", "aria-label": t("Từ điển và nhân vật", "Glossary and people") }, tabGloss, tabPeople);
 
   const panelGloss = h("div", { role: "tabpanel", id: "panel-gloss", "aria-labelledby": "tab-gloss", tabindex: "0" },
-    h("div", { class: "tabpanel-inner stack" },
+    h("div", { class: "stack-md" },
       h("div", { class: "filter-bar" },
         h("label", { for: "gloss-q", class: "visually-hidden" }, t("Tìm thuật ngữ", "Search glossary")),
-        h("input", { id: "gloss-q", type: "search", class: "field field-grow", placeholder: t("Tìm thuật ngữ (VD: moat, biên an toàn, float...)", "Search glossary terms..."), onInput: (e) => { gQuery = e.target.value; paintGlossary(); } })
+        h("input", { id: "gloss-q", type: "search", class: "field field-grow", placeholder: t("Tìm thuật ngữ (VD: moat, biên an toàn, float...)", "Search glossary..."), onInput: (e) => { gQuery = e.target.value; paintGlossary(); } })
       ),
       gGrid
     )
   );
 
   const panelPeople = h("div", { role: "tabpanel", id: "panel-people", "aria-labelledby": "tab-people", hidden: "until-found" },
-    h("div", { class: "tabpanel-inner stack" },
+    h("div", { class: "stack-md" },
       h("div", { class: "filter-bar" },
         h("label", { for: "people-q", class: "visually-hidden" }, t("Tìm nhân vật", "Search people")),
         h("input", { id: "people-q", type: "search", class: "field field-grow", placeholder: t("Tìm tên hoặc vai trò (VD: Ben Graham, Ajit Jain...)", "Search name or role..."), onInput: (e) => { pQuery = e.target.value; paintPeople(); } }),
@@ -1422,10 +1684,11 @@ function renderGlossary() {
   wireTabs(tablist);
 
   appEl.replaceChildren(
-    h("div", { class: "wrap" },
+    h("div", { class: "canvas" },
       h("div", { class: "page-header" },
+        h("p", { class: "page-kicker" }, t("Sổ tay tham chiếu", "Reference Index")),
         h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, t("Từ điển Thuật ngữ & Nhân vật", "Glossary & Influential People")),
-        h("p", { class: "page-sub" }, t("Tra cứu nhanh các khái niệm đầu tư/tâm lý chuẩn hóa song ngữ Anh–Việt và những người thường xuyên được Munger & Buffett nhắc đến.", "Standardized bilingual definitions and the people Munger & Buffett reference most often."))
+        h("p", { class: "page-sub" }, t("Chuẩn hóa song ngữ Anh–Việt các khái niệm cốt lõi và hồ sơ những người thường xuyên được Munger & Buffett nhắc đến.", "Standardized bilingual definitions and profiles of people referenced most often."))
       ),
       tablist,
       panelGloss,
@@ -1437,13 +1700,13 @@ function renderGlossary() {
 async function renderPersonDetail(archive, slug) {
   const p = state.personByKey.get(`${archive}:${slug}`);
   if (!p) { renderNotFound(); return; }
-  document.title = `${p.name} | Munger · Buffett`;
+  document.title = `${p.name} | Almanack & Letters`;
 
   const container = h("div", { class: "quote-grid" }, h("p", { class: "muted" }, t("Đang tải các đoạn nhắc đến…", "Loading passages…")));
   appEl.replaceChildren(
-    h("div", { class: "wrap" },
+    h("div", { class: "canvas" },
       h("div", { class: "page-header" },
-        h("a", { href: "#/glossary", class: "crumb" }, `← ${t("Quay lại Từ điển & Nhân vật", "Back to Glossary & People")}`),
+        h("a", { href: "#/glossary", class: "crumb" }, svgIcon("arrowLeft", 15), t("Quay lại Từ điển & Nhân vật", "Back to Glossary & People")),
         h("div", { class: "badges mb-xs" }, speakerBadge(archive), h("span", { class: "badge badge-gold" }, p.role_vi)),
         h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, p.name),
         h("p", { class: "page-sub" }, t(p.desc_vi, p.desc_en))
@@ -1460,73 +1723,189 @@ async function renderPersonDetail(archive, slug) {
   }
 }
 
+// ---------- VIEW 6: Library (1,090 Documents + Inline Reader on Desktop) ----------
 function renderLibrary() {
   const k = state.knowledge;
-  document.title = `${t("Thư viện 1.090 Tài liệu gốc", "Original Library")} | Munger · Buffett`;
+  document.title = `${t("Thư viện 1.090 văn bản gốc", "1,090-Document Library")} | Almanack & Letters`;
 
-  let archive = "all";
-  let section = "";
-  let q = "";
   let offset = 0;
   const limit = 30;
+  const listEl = h("div", { class: "master-scroll" });
+  const readerPane = h("div", { class: "detail-sticky only-desktop-detail" },
+    h("div", { class: "empty-state" }, t("Chọn một văn bản bên trái để đọc trực tiếp tại đây.", "Select a document on the left to read inline."))
+  );
+  const countEl = h("p", { class: "muted text-xs tabular" });
+  const moreBtn = h("button", { type: "button", class: "btn btn-secondary btn-sm mt-sm", hidden: true });
 
-  const listEl = h("div", { class: "doc-list" });
-  const countEl = h("p", { class: "muted text-meta" });
-  const moreBtn = h("button", { type: "button", class: "btn btn-secondary", hidden: true });
-
-  const sectSel = h("select", { class: "field", "aria-label": t("Bộ sưu tập", "Collection"), onChange: (e) => { section = e.target.value; offset = 0; load(false); } });
+  const sectSel = h("select", { class: "field", "aria-label": t("Bộ sưu tập", "Collection"), onChange: (e) => { state.librarySection = e.target.value; offset = 0; load(false); } });
   const refillSections = () => {
     sectSel.replaceChildren(h("option", { value: "" }, t("Tất cả bộ sưu tập", "All collections")));
     Object.values(k.sections || {}).forEach((s) => {
-      if (archive !== "all" && s.archive !== archive) return;
-      sectSel.appendChild(h("option", { value: s.dir }, `${archive === "all" ? (s.archive === "munger" ? "[M] " : "[B] ") : ""}${t(s.name_vi, s.name_en)}`));
+      if (state.libraryArchive !== "all" && s.archive !== state.libraryArchive) return;
+      sectSel.appendChild(h("option", { value: s.dir }, `${state.libraryArchive === "all" ? (s.archive === "munger" ? "[M] " : "[B] ") : ""}${t(s.name_vi, s.name_en)}`));
     });
   };
   refillSections();
 
+  const pillsWrap = h("div", { class: "starter-chips chips-top" });
+  const renderPills = () => {
+    const opts = [
+      ["all", `${t("Tất cả", "All")} (${nf(k.stats.total_docs)})`],
+      ["buffett", "Buffett Letters (610)"],
+      ["munger", "Munger & Wesco (480)"],
+    ];
+    pillsWrap.replaceChildren(
+      ...opts.map(([val, label]) =>
+        h("button", {
+          type: "button",
+          class: `chip${state.libraryArchive === val ? " chip-active" : ""}`,
+          "aria-pressed": String(state.libraryArchive === val),
+          onClick: () => {
+            state.libraryArchive = val;
+            state.librarySection = "";
+            offset = 0;
+            refillSections();
+            renderPills();
+            load(false);
+          },
+        }, label)
+      )
+    );
+  };
+  renderPills();
+
+  async function loadInlineDoc(d) {
+    state.activeDocKey = `${d.archive}:${d.id}`;
+    listEl.querySelectorAll(".master-item").forEach((el) => {
+      el.classList.toggle("is-selected", el.dataset.docKey === state.activeDocKey);
+    });
+    readerPane.replaceChildren(h("p", { class: "muted" }, t("Đang mở văn bản gốc…", "Loading document…")));
+    try {
+      const resp = await fetch(`/api/doc/${encodeURIComponent(d.archive)}/${encodeURIComponent(d.id)}`);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      const { meta, speakers, blocks } = data;
+      saveLastRead({ archive: d.archive, id: d.id, title: meta.title || d.title, date: meta.date || meta.year || "", words: meta.words || d.words });
+
+      const hasDialog = blocks.some((b) => Array.isArray(b) && b[1] >= 0);
+      const hasOther = hasDialog && blocks.some((b) => Array.isArray(b) && !b[3] && b[0] === "p");
+      const bodyEl = h("div", { class: "inline-reader-body" });
+      renderDocumentBlocks(bodyEl, speakers, blocks, hasDialog, null);
+
+      const toolbarItems = [];
+      if (hasOther) {
+        toolbarItems.push(h("button", {
+          type: "button",
+          class: "btn btn-secondary btn-sm",
+          "aria-pressed": "false",
+          onClick: (e) => {
+            const on = bodyEl.classList.toggle("only-principal");
+            e.currentTarget.setAttribute("aria-pressed", String(on));
+            e.currentTarget.textContent = on
+              ? t("Hiện tất cả người nói", "Show all")
+              : t(`Chỉ hiện lời ${d.archive === "munger" ? "Munger" : "Buffett"}`, "Principal only");
+          },
+        }, t(`Chỉ hiện lời ${d.archive === "munger" ? "Munger" : "Buffett"}`, "Principal only")));
+      }
+      toolbarItems.push(h("button", {
+        type: "button",
+        class: "btn btn-primary btn-sm",
+        onClick: () => openDocumentReader(d.archive, d.id),
+      }, svgIcon("expand", 14), t("Mở toàn màn hình", "Fullscreen")));
+
+      const srcHref = safeUrl(meta.source_url);
+      readerPane.replaceChildren(
+        h("div", { class: "stack-sm" },
+          h("div", { class: "toolbar-inline" },
+            h("div", { class: "badges" },
+              speakerBadge(d.archive),
+              h("span", { class: "badge badge-neutral mono" }, meta.date || meta.year || ""),
+              h("span", { class: "badge badge-gold mono" }, `${nf(meta.words)} ${t("từ", "words")}`)
+            ),
+            h("div", { class: "detail-actions" }, ...toolbarItems)
+          ),
+          h("h2", { class: "page-title" }, meta.title || d.title),
+          srcHref ? h("a", { href: srcHref, target: "_blank", rel: "noopener noreferrer", class: "muted ext-link-sm" }, t("Liên kết nguồn gốc ↗", "Original source ↗")) : null
+        ),
+        bodyEl
+      );
+      readerPane.scrollTop = 0;
+    } catch {
+      readerPane.replaceChildren(h("p", { class: "muted" }, t("Không thể tải văn bản gốc.", "Failed to load document.")));
+    }
+  }
+
   async function load(append) {
-    const params = new URLSearchParams({ archive, section, q, limit: String(limit), offset: String(offset) });
+    const params = new URLSearchParams({
+      archive: state.libraryArchive,
+      section: state.librarySection,
+      q: state.libraryQuery,
+      limit: String(limit),
+      offset: String(offset),
+    });
     const resp = await fetch(`/api/library?${params}`);
     if (!resp.ok) return;
     const data = await resp.json();
-    countEl.textContent = `${nf(data.total)} ${t("tài liệu gốc", "original documents")}`;
-    const rows = data.items.map((d) =>
-      h("button", {
+    countEl.textContent = `${nf(data.total)} ${t("văn bản", "docs")}`;
+    const rows = data.items.map((d) => {
+      const key = `${d.archive}:${d.id}`;
+      return h("button", {
         type: "button",
-        class: "doc-row",
-        onClick: () => openDocumentReader(d.archive, d.id),
+        class: `master-item${state.activeDocKey === key ? " is-selected" : ""}`,
+        dataset: { docKey: key },
+        onClick: () => {
+          if (!DESKTOP_MQ.matches) openDocumentReader(d.archive, d.id);
+          else loadInlineDoc(d);
+        },
       },
-      h("span", { class: "doc-row-title" }, d.title),
-      speakerBadge(d.archive),
-      h("span", { class: "doc-row-meta" }, `${d.date || d.year || ""} · ${k.sections?.[`${d.archive}:${d.section}`]?.name_vi || d.section_name || d.section} · ${nf(d.words)} ${t("từ", "words")}`)
-      )
-    );
+      h("div", { class: "badges" },
+        speakerBadge(d.archive),
+        d.year ? h("span", { class: "badge badge-neutral mono" }, String(d.year)) : null
+      ),
+      h("span", { class: "master-item-title" }, d.title),
+      h("span", { class: "master-item-meta" }, `${k.sections?.[`${d.archive}:${d.section}`]?.name_vi || d.section_name || d.section} · ${nf(d.words)} ${t("từ", "words")}`)
+      );
+    });
     if (append) listEl.append(...rows);
-    else listEl.replaceChildren(...(rows.length ? rows : [h("div", { class: "empty-state border-0" }, t("Không tìm thấy tài liệu.", "No documents found."))]));
+    else {
+      listEl.replaceChildren(...(rows.length ? rows : [h("div", { class: "empty-state" }, t("Không tìm thấy văn bản.", "No documents found."))]));
+      if (DESKTOP_MQ.matches && data.items.length) {
+        const firstMatch = data.items.find((d) => `${d.archive}:${d.id}` === state.activeDocKey) || data.items[0];
+        loadInlineDoc(firstMatch);
+      }
+    }
     moreBtn.hidden = offset + data.items.length >= data.total;
     moreBtn.textContent = t(`Xem thêm (${nf(data.total - (offset + data.items.length))} còn lại)`, "Load more");
     moreBtn.onclick = () => { offset += limit; load(true); };
   }
 
+  const libSearch = h("input", {
+    id: "lib-q",
+    type: "search",
+    class: "field field-grow",
+    placeholder: t("Tìm tiêu đề, năm hoặc nơi phát biểu...", "Filter by title, year, or venue..."),
+    onInput: (e) => { state.libraryQuery = e.target.value; offset = 0; load(false); },
+  });
+  libSearch.value = state.libraryQuery;
+
   appEl.replaceChildren(
-    h("div", { class: "wrap" },
+    h("div", { class: "canvas" },
       h("div", { class: "page-header" },
-        h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, t("Thư viện 1.090 Tài liệu gốc (EN)", "Original 1,090-Document Library")),
-        h("p", { class: "page-sub" }, t("Mở bất kỳ bức thư cổ đông, phiên họp, bài giảng hay phỏng vấn nào để đọc toàn văn nguyên bản ngay trong trình đọc gọn gàng.", "Open any letter, meeting transcript, speech, or interview in the distraction-free reader."))
+        h("p", { class: "page-kicker" }, t("Kho lưu trữ nguyên bản 1951–2026", "Original Archive 1951–2026")),
+        h("h1", { id: "main-content", class: "page-title", tabindex: "-1" }, t("Thư viện 1.090 Văn bản gốc (EN)", "Original 1,090-Document Library")),
+        h("p", { class: "page-sub" }, t("Đọc trực tiếp toàn bộ thư cổ đông Berkshire, phiên họp Wesco & Daily Journal, bài phát biểu và phỏng vấn trong trình đọc tách đôi tối giản.", "Read letters, meetings, speeches, and interviews side by side with the archive browser."))
       ),
+      pillsWrap,
       h("div", { class: "filter-bar" },
-        h("label", { for: "lib-q", class: "visually-hidden" }, t("Tìm tài liệu", "Filter documents")),
-        h("input", { id: "lib-q", type: "search", class: "field field-grow", placeholder: t("Tìm tiêu đề, năm hoặc nơi phát biểu...", "Filter by title or venue..."), onInput: (e) => { q = e.target.value; offset = 0; load(false); } }),
-        h("select", { class: "field", "aria-label": t("Kho lưu trữ", "Archive"), onChange: (e) => { archive = e.target.value; section = ""; offset = 0; refillSections(); load(false); } },
-          h("option", { value: "all" }, t("Cả hai kho (1.090)", "Both archives (1,090)")),
-          h("option", { value: "munger" }, "Charlie Munger (480)"),
-          h("option", { value: "buffett" }, "Warren Buffett (610)")
-        ),
-        sectSel
+        h("label", { for: "lib-q", class: "visually-hidden" }, t("Tìm văn bản", "Filter documents")),
+        libSearch,
+        sectSel,
+        countEl
       ),
-      h("div", { class: "mb-sm" }, countEl),
-      listEl,
-      h("div", { class: "mt-md text-center" }, moreBtn)
+      h("div", { class: "split-pane split-pane-wide" },
+        h("div", { class: "stack-sm" }, listEl, moreBtn),
+        readerPane
+      )
     )
   );
   load(false);
@@ -1534,7 +1913,7 @@ function renderLibrary() {
 
 function renderNotFound() {
   appEl.replaceChildren(
-    h("div", { class: "wrap page-section" },
+    h("div", { class: "canvas page-section" },
       h("div", { class: "empty-state" },
         h("h1", { id: "main-content", tabindex: "-1" }, t("Không tìm thấy trang", "Page not found")),
         h("p", { class: "my-md" }, t("Liên kết này không tồn tại trong kho tri thức.", "This route does not exist.")),
@@ -1545,46 +1924,43 @@ function renderNotFound() {
 }
 
 // ---------- Router ----------
-function updateNavActive(section) {
-  document.querySelectorAll(".primary-nav a").forEach((a) => {
-    if (a.dataset.nav === section) a.setAttribute("aria-current", "page");
-    else a.removeAttribute("aria-current");
-  });
-}
-
 function renderRoute() {
   if (!state.knowledge) return;
   const raw = location.hash.replace(/^#\/?/, "");
   const parts = raw.split("/").filter(Boolean);
   const view = parts[0] || "home";
+  state.currentView = view;
 
   if (view === "home") {
-    updateNavActive("home");
+    state.activePillarId = "";
+    updateShell("home");
     renderHome();
   } else if (view === "pillars") {
-    updateNavActive("pillars");
-    renderPillars(parts[1] ? decodeURIComponent(parts[1]) : "");
+    const pid = parts[1] ? decodeURIComponent(parts[1]) : "";
+    state.activePillarId = pid;
+    updateShell("pillars");
+    renderPillars(pid);
   } else if (view === "model" && parts[1] && parts[2]) {
-    updateNavActive("pillars");
+    updateShell("pillars");
     renderModelDetail(decodeURIComponent(parts[1]), decodeURIComponent(parts[2]));
   } else if (view === "ask") {
-    updateNavActive("ask");
+    updateShell("ask");
     const q = parts.length > 1 ? decodeURIComponent(raw.slice(4)) : "";
     renderAsk(q);
   } else if (view === "playbooks") {
-    updateNavActive("playbooks");
+    updateShell("playbooks");
     renderPlaybooks(parts[1] ? decodeURIComponent(parts[1]) : "");
   } else if (view === "glossary") {
-    updateNavActive("glossary");
+    updateShell("glossary");
     renderGlossary();
   } else if (view === "person" && parts[1] && parts[2]) {
-    updateNavActive("glossary");
+    updateShell("glossary");
     renderPersonDetail(decodeURIComponent(parts[1]), decodeURIComponent(parts[2]));
   } else if (view === "library") {
-    updateNavActive("library");
+    updateShell("library");
     renderLibrary();
   } else {
-    updateNavActive("");
+    updateShell("");
     renderNotFound();
   }
   window.scrollTo(0, 0);
@@ -1611,7 +1987,7 @@ async function bootstrap() {
     renderRoute();
   } catch (err) {
     appEl.replaceChildren(
-      h("div", { class: "wrap page-section" },
+      h("div", { class: "canvas page-section" },
         h("div", { class: "empty-state" },
           h("h1", { id: "main-content", tabindex: "-1" }, "Chưa thể tải kho tri thức"),
           h("p", { class: "mt-sm" }, String(err.message || err))
