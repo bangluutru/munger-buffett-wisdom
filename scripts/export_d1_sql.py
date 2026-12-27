@@ -85,6 +85,23 @@ CREATE TABLE IF NOT EXISTS doc_chunks (
   PRIMARY KEY (archive, doc_id, chunk_idx)
 );
 
+CREATE TABLE IF NOT EXISTS doc_meta_vi (
+  archive TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  title_vi TEXT,
+  translated_blocks INTEGER NOT NULL DEFAULT 0,
+  total_blocks INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (archive, doc_id)
+);
+
+CREATE TABLE IF NOT EXISTS doc_chunks_vi (
+  archive TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  chunk_idx INTEGER NOT NULL,
+  chunk TEXT NOT NULL,
+  PRIMARY KEY (archive, doc_id, chunk_idx)
+);
+
 CREATE TABLE IF NOT EXISTS passages (
   id INTEGER PRIMARY KEY,
   archive TEXT NOT NULL,

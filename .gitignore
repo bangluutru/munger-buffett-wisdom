@@ -20,4 +20,5 @@ site/
 markdown/
 scripts/batches/
 scripts/translated/
+scripts/doc_translations/
 scripts/d1_seed/

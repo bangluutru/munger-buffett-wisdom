@@ -25,6 +25,7 @@ const DESKTOP_MQ = window.matchMedia("(min-width: 64rem)");
 
 const state = {
   lang: readStorage("mb-lang") || "both", // "vi" | "both" | "en"
+  showReaderVi: readStorage("mb-reader-show-vi") !== "false",
   knowledge: null,
   config: { aiEnabled: false, turnstileEnabled: false, turnstileSiteKey: "", dailyAiRemaining: 0 },
   ideaByKey: new Map(),
@@ -468,66 +469,166 @@ if (readerDialog) {
   }
 }
 
-function renderDocumentBlocks(container, speakers, blocks, hasDialog, focusBlock = null) {
+function formatTitleWithYear(title, year) {
+  const cleanTitle = String(title || "").trim();
+  const y = year ? String(year).trim() : "";
+  if (!y) return cleanTitle;
+  if (/\(\s*(?:19|20)\d{2}\s*\)/.test(cleanTitle) || cleanTitle.includes(y)) {
+    return cleanTitle;
+  }
+  return `${cleanTitle} (${y})`;
+}
+
+function translationBadge(tr) {
+  if (!tr || !tr.totalBlocks) return null;
+  if (tr.status === "full") {
+    return h("span", { class: "badge badge-translated" }, t("Song ngữ 100%", "Bilingual 100%"));
+  }
+  if (tr.status === "partial") {
+    return h("span", { class: "badge badge-gold mono" }, t(`Song ngữ ${tr.translatedBlocks}/${tr.totalBlocks} đoạn`, `Partial ${tr.translatedBlocks}/${tr.totalBlocks}`));
+  }
+  return h("span", { class: "badge badge-neutral" }, t("Nguyên bản EN", "English original"));
+}
+
+function renderSingleBlockCell(type, spIdx, prevSp, text, speakers, clsExtra = "") {
+  const raw = String(text || "");
+  if (String(type).startsWith("h")) {
+    const lvl = Math.min(3, Math.max(2, Number(String(type).slice(1)) || 2));
+    return h(`h${lvl}`, { class: clsExtra }, ...parseInline(raw));
+  }
+  if (type === "t") {
+    const wrap = h("div", { class: `table-scroll ${clsExtra}`.trim() });
+    const rows = raw.split("\n").map((l) => l.trim()).filter((l) => l.startsWith("|"))
+      .map((l) => l.replace(/^\||\|$/g, "").split("|").map((c) => c.trim()));
+    if (rows.length >= 2) {
+      const isSep = rows[1].every((c) => /^:?-{2,}:?$/.test(c));
+      const bodyRows = isSep ? rows.slice(2) : rows.slice(1);
+      const table = h("table", {},
+        h("thead", {}, h("tr", {}, ...rows[0].map((c) => h("th", { scope: "col" }, c)))),
+        h("tbody", {}, ...bodyRows.map((r) => h("tr", {}, ...r.map((c) => h("td", {}, c)))))
+      );
+      wrap.appendChild(table);
+    } else {
+      wrap.appendChild(h("p", { class: "reader-para" }, raw));
+    }
+    return wrap;
+  }
+  if (type === "n") {
+    return h("p", { class: `reader-para reader-note ${clsExtra}`.trim() }, ...parseInline(raw));
+  }
+  const pEl = h("p", { class: `reader-para${type === "q" ? " reader-bq" : ""} ${clsExtra}`.trim() });
+  if (typeof spIdx === "number" && spIdx >= 0 && spIdx !== prevSp) {
+    pEl.appendChild(h("span", { class: "reader-speaker" }, speakers[spIdx] || `Speaker ${spIdx}`));
+  }
+  if (type === "l") {
+    const lines = raw.split("\n").filter((l) => l.trim());
+    const isOl = /^\s*\d+[.)]\s/.test(lines[0] || "");
+    const list = h(isOl ? "ol" : "ul");
+    lines.forEach((ln) => list.appendChild(h("li", {}, ...parseInline(ln.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "")))));
+    pEl.appendChild(list);
+  } else {
+    parseInline(raw).forEach((n) => pEl.appendChild(typeof n === "string" ? document.createTextNode(n) : n));
+  }
+  return pEl;
+}
+
+function renderDocumentBlocks(container, speakers, blocks, hasDialog, focusBlock = null, blocksVi = null) {
   container.replaceChildren();
+  const hasVi = Array.isArray(blocksVi) && blocksVi.some((v) => typeof v === "string" && v.trim());
+  container.classList.toggle("is-parallel", hasVi);
+  container.classList.toggle("hide-translation", hasVi && !state.showReaderVi);
+
+  if (hasVi) {
+    container.appendChild(
+      h("div", { class: "reader-columns-head", "aria-hidden": "true" },
+        h("span", {}, t("Bản dịch Tiếng Việt", "Vietnamese Translation")),
+        h("span", {}, t("Bản gốc Tiếng Anh · English Original", "English Original"))
+      )
+    );
+  } else {
+    container.appendChild(
+      h("p", { class: "reader-status-banner" },
+        t(
+          "Bản dịch tiếng Việt cho tài liệu này đang nằm trong hàng đợi dịch toàn kho — hiện hiển thị nguyên bản tiếng Anh.",
+          "Vietnamese translation for this document is queued — displaying original English."
+        )
+      )
+    );
+  }
+
   let prevSp = -2;
   blocks.forEach((b, idx) => {
     if (!Array.isArray(b) || b.length < 4) return;
     const [type, spIdx, text, isPrincipal] = b;
     const isFocus = focusBlock !== null && idx === Number(focusBlock);
-    if (String(type).startsWith("h")) {
-      const lvl = Math.min(3, Math.max(2, Number(String(type).slice(1)) || 2));
-      container.appendChild(h(`h${lvl}`, { id: `rd-b${idx}` }, ...parseInline(String(text || ""))));
-      prevSp = -2;
-      return;
-    }
-    if (type === "t") {
-      const wrap = h("div", { class: "table-scroll", id: `rd-b${idx}` });
-      const rows = String(text || "").split("\n").map((l) => l.trim()).filter((l) => l.startsWith("|"))
-        .map((l) => l.replace(/^\||\|$/g, "").split("|").map((c) => c.trim()));
-      if (rows.length >= 2) {
-        const isSep = rows[1].every((c) => /^:?-{2,}:?$/.test(c));
-        const bodyRows = isSep ? rows.slice(2) : rows.slice(1);
-        const table = h("table", {},
-          h("thead", {}, h("tr", {}, ...rows[0].map((c) => h("th", { scope: "col" }, c)))),
-          h("tbody", {}, ...bodyRows.map((r) => h("tr", {}, ...r.map((c) => h("td", {}, c)))))
-        );
-        wrap.appendChild(table);
-      } else {
-        wrap.appendChild(h("p", { class: "reader-para" }, String(text || "")));
-      }
-      container.appendChild(wrap);
-      return;
-    }
-    if (type === "n") {
-      container.appendChild(
-        h("p", { id: `rd-b${idx}`, class: `reader-para reader-note${isFocus ? " is-focus" : ""}` }, ...parseInline(String(text || "")))
+    const isHeading = String(type).startsWith("h");
+    const isOther = hasDialog && !isPrincipal && !isHeading && type !== "n";
+
+    if (!hasVi) {
+      const cell = renderSingleBlockCell(
+        type,
+        spIdx,
+        prevSp,
+        text,
+        speakers,
+        `${isOther ? "is-other" : ""}${isFocus ? " is-focus" : ""}`.trim()
       );
+      cell.id = `rd-b${idx}`;
+      container.appendChild(cell);
+      prevSp = isHeading ? -2 : (typeof spIdx === "number" ? spIdx : -1);
       return;
     }
-    const cls = `reader-para${hasDialog && !isPrincipal ? " is-other" : ""}${type === "q" ? " reader-bq" : ""}${isFocus ? " is-focus" : ""}`;
-    const pEl = h("p", { id: `rd-b${idx}`, class: cls });
-    if (typeof spIdx === "number" && spIdx >= 0 && spIdx !== prevSp) {
-      pEl.appendChild(h("span", { class: "reader-speaker" }, speakers[spIdx] || `Speaker ${spIdx}`));
-    }
-    prevSp = typeof spIdx === "number" ? spIdx : -1;
-    if (type === "l") {
-      const lines = String(text || "").split("\n").filter((l) => l.trim());
-      const isOl = /^\s*\d+[.)]\s/.test(lines[0] || "");
-      const list = h(isOl ? "ol" : "ul");
-      lines.forEach((ln) => list.appendChild(h("li", {}, ...parseInline(ln.replace(/^\s*(?:[-*+]|\d+[.)])\s+/, "")))));
-      pEl.appendChild(list);
-    } else {
-      parseInline(String(text || "")).forEach((n) => pEl.appendChild(typeof n === "string" ? document.createTextNode(n) : n));
-    }
-    container.appendChild(pEl);
+
+    const viRaw = blocksVi[idx];
+    const hasRowVi = typeof viRaw === "string" && viRaw.trim().length > 0;
+    const viCell = h("div", { class: "reader-col-vi", lang: "vi" },
+      h("span", { class: "reader-col-tag" }, "Tiếng Việt"),
+      hasRowVi
+        ? renderSingleBlockCell(type, spIdx, prevSp, viRaw, speakers)
+        : h("p", { class: "reader-vi-pending" }, t("Đoạn này chưa được dịch — đối chiếu bản gốc bên cạnh.", "Not translated yet — see original English."))
+    );
+    const enCell = h("div", { class: "reader-col-en", lang: "en" },
+      h("span", { class: "reader-col-tag" }, "English Original"),
+      renderSingleBlockCell(type, spIdx, prevSp, text, speakers)
+    );
+
+    const rowCls = `reader-row${isHeading ? " is-heading" : ""}${isOther ? " is-other" : ""}${isFocus ? " is-focus" : ""}`;
+    container.appendChild(h("div", { id: `rd-b${idx}`, class: rowCls }, viCell, enCell));
+    prevSp = isHeading ? -2 : (typeof spIdx === "number" ? spIdx : -1);
   });
+  return hasVi;
+}
+
+function makeToggleViButton(bodyEl, dialogEl = null) {
+  const syncLabel = (btn) => {
+    const showing = state.showReaderVi;
+    btn.setAttribute("aria-pressed", String(showing));
+    btn.textContent = showing
+      ? t("Ẩn bản dịch", "Hide Vietnamese")
+      : t("Hiện bản dịch", "Show Vietnamese");
+  };
+  const btn = h("button", {
+    type: "button",
+    class: "btn btn-primary btn-sm",
+    onClick: () => {
+      state.showReaderVi = !state.showReaderVi;
+      writeStorage("mb-reader-show-vi", state.showReaderVi ? "true" : "false");
+      bodyEl.classList.toggle("hide-translation", !state.showReaderVi);
+      if (dialogEl) dialogEl.classList.toggle("is-bilingual", state.showReaderVi);
+      syncLabel(btn);
+      announce(state.showReaderVi ? "Đã hiện bản dịch tiếng Việt song song" : "Đã ẩn bản dịch, chỉ hiện tiếng Anh gốc");
+    },
+  });
+  syncLabel(btn);
+  return btn;
 }
 
 async function openDocumentReader(archive, docId, focusBlock = null) {
   readerMeta.textContent = archive === "munger" ? "Charlie Munger Archive" : "Warren Buffett Archive";
-  readerTitle.textContent = t("Đang tải văn bản gốc…", "Loading original document…");
+  readerTitle.textContent = t("Đang tải văn bản…", "Loading document…");
   readerToolbar.replaceChildren();
+  readerDialog.classList.remove("is-bilingual");
+  readerBody.classList.remove("is-parallel", "hide-translation", "only-principal");
   readerBody.replaceChildren(h("p", { class: "muted" }, t("Vui lòng chờ giây lát…", "Please wait…")));
   readerFoot.replaceChildren();
   if (!readerDialog.open) readerDialog.showModal();
@@ -536,15 +637,26 @@ async function openDocumentReader(archive, docId, focusBlock = null) {
     const resp = await fetch(`/api/doc/${encodeURIComponent(archive)}/${encodeURIComponent(docId)}`);
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const data = await resp.json();
-    const { meta, speakers, blocks } = data;
-    saveLastRead({ archive, id: docId, title: meta.title || docId, date: meta.date || meta.year || "", words: meta.words || 0 });
+    const { meta, speakers, blocks, blocks_vi: blocksVi, translation } = data;
+    const displayTitle = meta.title_vi && state.lang !== "en"
+      ? (state.lang === "both" ? `${meta.title_vi} — ${meta.title || docId}` : meta.title_vi)
+      : (meta.title || docId);
+    saveLastRead({ archive, id: docId, title: meta.title_vi || meta.title || docId, date: meta.date || meta.year || "", words: meta.words || 0 });
 
     readerMeta.textContent = `${archive === "munger" ? "Charlie Munger" : "Warren Buffett"} · ${meta.date || meta.year || ""} · ${nf(meta.words)} ${t("từ", "words")}`;
-    readerTitle.textContent = meta.title || docId;
+    readerTitle.textContent = displayTitle;
 
     const hasDialog = blocks.some((b) => Array.isArray(b) && b[1] >= 0);
     const hasOther = hasDialog && blocks.some((b) => Array.isArray(b) && !b[3] && b[0] === "p");
-    readerBody.classList.remove("only-principal");
+    const hasVi = renderDocumentBlocks(readerBody, speakers, blocks, hasDialog, focusBlock, blocksVi);
+    readerDialog.classList.toggle("is-bilingual", hasVi && state.showReaderVi);
+
+    if (hasVi) {
+      readerToolbar.appendChild(makeToggleViButton(readerBody, readerDialog));
+    }
+    const trBadge = translationBadge(translation);
+    if (trBadge) readerToolbar.appendChild(trBadge);
+
     if (hasOther) {
       const toggleBtn = h("button", {
         type: "button",
@@ -566,8 +678,6 @@ async function openDocumentReader(archive, docId, focusBlock = null) {
     if (meta.text_type) {
       readerToolbar.appendChild(h("span", { class: "badge badge-gold" }, meta.text_type));
     }
-
-    renderDocumentBlocks(readerBody, speakers, blocks, hasDialog, focusBlock);
 
     const footParts = [];
     if (meta.source) footParts.push(h("span", {}, `${t("Nguồn", "Source")}: ${meta.source}`));
@@ -698,7 +808,7 @@ function quoteCard(q) {
       h("img", { src: avatar, alt: "", class: "quote-avatar", width: "40", height: "40" }),
       h("div", {},
         h("div", { class: "quote-who" }, who),
-        h("div", { class: "quote-source" }, `${titleShow}${q.year ? ` (${q.year})` : ""}`)
+        h("div", { class: "quote-source" }, formatTitleWithYear(titleShow, q.year))
       )
     ),
     ...body,
@@ -729,7 +839,7 @@ function rawCitationCard(c) {
       h("img", { src: avatar, alt: "", class: "quote-avatar", width: "40", height: "40" }),
       h("div", {},
         h("div", { class: "quote-who" }, c.speaker || (isM ? "Charlie Munger" : "Warren Buffett")),
-        h("div", { class: "quote-source" }, `${c.doc_title}${c.year ? ` (${c.year})` : ""}`)
+        h("div", { class: "quote-source" }, formatTitleWithYear(c.doc_title, c.year))
       )
     ),
     h("p", { class: "quote-text-en", lang: "en" }, `“${c.text}”`),
@@ -834,7 +944,7 @@ function renderHome() {
             h("img", { src: avatar, alt: "", class: "quote-avatar", width: "40", height: "40" }),
             h("div", {},
               h("div", { class: "quote-who" }, isM ? "Charlie Munger" : "Warren Buffett"),
-              h("div", { class: "quote-source" }, `${titleShow}${q.year ? ` (${q.year})` : ""}`)
+              h("div", { class: "quote-source" }, formatTitleWithYear(titleShow, q.year))
             )
           ),
           h("div", { class: "badges" },
@@ -1811,15 +1921,18 @@ function renderLibrary() {
       const resp = await fetch(`/api/doc/${encodeURIComponent(d.archive)}/${encodeURIComponent(d.id)}`);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       const data = await resp.json();
-      const { meta, speakers, blocks } = data;
-      saveLastRead({ archive: d.archive, id: d.id, title: meta.title || d.title, date: meta.date || meta.year || "", words: meta.words || d.words });
+      const { meta, speakers, blocks, blocks_vi: blocksVi, translation } = data;
+      saveLastRead({ archive: d.archive, id: d.id, title: meta.title_vi || meta.title || d.title, date: meta.date || meta.year || "", words: meta.words || d.words });
 
       const hasDialog = blocks.some((b) => Array.isArray(b) && b[1] >= 0);
       const hasOther = hasDialog && blocks.some((b) => Array.isArray(b) && !b[3] && b[0] === "p");
       const bodyEl = h("div", { class: "inline-reader-body" });
-      renderDocumentBlocks(bodyEl, speakers, blocks, hasDialog, null);
+      const hasVi = renderDocumentBlocks(bodyEl, speakers, blocks, hasDialog, null, blocksVi);
 
       const toolbarItems = [];
+      if (hasVi) {
+        toolbarItems.push(makeToggleViButton(bodyEl, null));
+      }
       if (hasOther) {
         toolbarItems.push(h("button", {
           type: "button",
@@ -1836,10 +1949,11 @@ function renderLibrary() {
       }
       toolbarItems.push(h("button", {
         type: "button",
-        class: "btn btn-primary btn-sm",
+        class: "btn btn-secondary btn-sm",
         onClick: () => openDocumentReader(d.archive, d.id),
       }, svgIcon("expand", 14), t("Mở toàn màn hình", "Fullscreen")));
 
+      const trBadge = translationBadge(translation);
       const srcHref = safeUrl(meta.source_url);
       readerPane.replaceChildren(
         h("div", { class: "stack-sm" },
@@ -1847,11 +1961,13 @@ function renderLibrary() {
             h("div", { class: "badges" },
               speakerBadge(d.archive),
               h("span", { class: "badge badge-neutral mono" }, meta.date || meta.year || ""),
-              h("span", { class: "badge badge-gold mono" }, `${nf(meta.words)} ${t("từ", "words")}`)
+              h("span", { class: "badge badge-gold mono" }, `${nf(meta.words)} ${t("từ", "words")}`),
+              trBadge
             ),
             h("div", { class: "detail-actions" }, ...toolbarItems)
           ),
-          h("h2", { class: "page-title" }, meta.title || d.title),
+          h("h2", { class: "page-title" }, meta.title_vi && state.lang !== "en" ? meta.title_vi : (meta.title || d.title)),
+          meta.title_vi && state.lang === "both" ? h("p", { class: "dialog-title-sub", lang: "en" }, meta.title || d.title) : null,
           srcHref ? h("a", { href: srcHref, target: "_blank", rel: "noopener noreferrer", class: "muted ext-link-sm inline-icon-link" }, t("Liên kết nguồn gốc", "Original source"), engravedIcon("external", "engraved-icon-xs")) : null
         ),
         bodyEl
@@ -1876,6 +1992,8 @@ function renderLibrary() {
     countEl.textContent = `${nf(data.total)} ${t("văn bản", "docs")}`;
     const rows = data.items.map((d) => {
       const key = `${d.archive}:${d.id}`;
+      const isFullVi = Number(d.total_blocks || 0) > 0 && Number(d.translated_blocks || 0) >= Number(d.total_blocks || 0);
+      const isPartVi = Number(d.translated_blocks || 0) > 0 && !isFullVi;
       return h("button", {
         type: "button",
         class: `master-item${state.activeDocKey === key ? " is-selected" : ""}`,
@@ -1887,9 +2005,10 @@ function renderLibrary() {
       },
       h("div", { class: "badges" },
         speakerBadge(d.archive),
-        d.year ? h("span", { class: "badge badge-neutral mono" }, String(d.year)) : null
+        d.year ? h("span", { class: "badge badge-neutral mono" }, String(d.year)) : null,
+        isFullVi ? h("span", { class: "badge badge-translated" }, t("Song ngữ", "Bilingual")) : isPartVi ? h("span", { class: "badge badge-gold" }, t("Dịch 1 phần", "Partial")) : null
       ),
-      h("span", { class: "master-item-title" }, d.title),
+      h("span", { class: "master-item-title" }, d.title_vi && state.lang !== "en" ? d.title_vi : d.title),
       h("span", { class: "master-item-meta" }, `${k.sections?.[`${d.archive}:${d.section}`]?.name_vi || d.section_name || d.section} · ${nf(d.words)} ${t("từ", "words")}`)
       );
     });

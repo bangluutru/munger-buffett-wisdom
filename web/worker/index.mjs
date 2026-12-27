@@ -553,33 +553,43 @@ async function handleLibrary(db, url) {
   const where = ["1=1"];
   const params = [];
   if (VALID_ARCHIVES.has(archive)) {
-    where.push("archive = ?");
+    where.push("d.archive = ?");
     params.push(archive);
   }
   if (section && SAFE_ID_RE.test(section)) {
-    where.push("section = ?");
+    where.push("d.section = ?");
     params.push(section);
   }
   if (Number.isInteger(year) && year >= 1900 && year <= 2100) {
-    where.push("year = ?");
+    where.push("d.year = ?");
     params.push(year);
   }
   if (q) {
-    where.push("(title LIKE ? OR venue LIKE ? OR source LIKE ?)");
+    where.push("(d.title LIKE ? OR d.venue LIKE ? OR d.source LIKE ? OR COALESCE(v.title_vi, '') LIKE ?)");
     const pat = `%${q}%`;
-    params.push(pat, pat, pat);
+    params.push(pat, pat, pat, pat);
   }
   const whereSql = where.join(" AND ");
 
   const [countRes, rowsRes] = await Promise.all([
-    db.prepare(`SELECT COUNT(*) AS cnt FROM documents WHERE ${whereSql}`).bind(...params).first(),
     db
       .prepare(
-        `SELECT archive, id, title, date, year, section, section_name, category,
-                venue, text_type, completeness, words, mwords, np, source_url
-         FROM documents
+        `SELECT COUNT(*) AS cnt
+         FROM documents d
+         LEFT JOIN doc_meta_vi v ON v.archive = d.archive AND v.doc_id = d.id
+         WHERE ${whereSql}`
+      )
+      .bind(...params)
+      .first(),
+    db
+      .prepare(
+        `SELECT d.archive, d.id, d.title, d.date, d.year, d.section, d.section_name, d.category,
+                d.venue, d.text_type, d.completeness, d.words, d.mwords, d.np, d.source_url,
+                v.title_vi, COALESCE(v.translated_blocks, 0) AS translated_blocks, COALESCE(v.total_blocks, 0) AS total_blocks
+         FROM documents d
+         LEFT JOIN doc_meta_vi v ON v.archive = d.archive AND v.doc_id = d.id
          WHERE ${whereSql}
-         ORDER BY year DESC, date DESC, title ASC
+         ORDER BY d.year DESC, d.date DESC, d.title ASC
          LIMIT ? OFFSET ?`
       )
       .bind(...params, limit, offset)
@@ -596,7 +606,7 @@ async function handleLibrary(db, url) {
 
 async function handleDocument(db, archive, id) {
   if (!VALID_ARCHIVES.has(archive) || !SAFE_ID_RE.test(id || "")) return null;
-  const [meta, spRow, chunksRes] = await Promise.all([
+  const [meta, spRow, chunksRes, metaVi, viChunksRes] = await Promise.all([
     db
       .prepare(
         `SELECT archive, id, title, date, year, section, section_name, category,
@@ -611,13 +621,38 @@ async function handleDocument(db, archive, id) {
       .prepare("SELECT chunk FROM doc_chunks WHERE archive = ? AND doc_id = ? ORDER BY chunk_idx ASC")
       .bind(archive, id)
       .all(),
+    db
+      .prepare("SELECT title_vi, translated_blocks, total_blocks FROM doc_meta_vi WHERE archive = ? AND doc_id = ?")
+      .bind(archive, id)
+      .first()
+      .catch(() => null),
+    db
+      .prepare("SELECT chunk FROM doc_chunks_vi WHERE archive = ? AND doc_id = ? ORDER BY chunk_idx ASC")
+      .bind(archive, id)
+      .all()
+      .catch(() => ({ results: [] })),
   ]);
   if (!meta) return null;
   const joined = (chunksRes.results || []).map((r) => r.chunk).join("");
+  const blocks = safeParseJsonArray(joined);
+  const viRows = viChunksRes?.results || [];
+  const blocksVi = viRows.length ? safeParseJsonArray(viRows.map((r) => r.chunk).join("")) : null;
+  const nonEmptyCount = blocks.filter((b) => Array.isArray(b) && b.length >= 4 && String(b[2] || "").trim()).length;
+  const translatedCount = Array.isArray(blocksVi)
+    ? blocksVi.filter((v) => typeof v === "string" && v.trim()).length
+    : Number(metaVi?.translated_blocks || 0);
+  const totalBlocks = Number(metaVi?.total_blocks || nonEmptyCount);
+  const status = translatedCount <= 0 ? "none" : translatedCount >= nonEmptyCount ? "full" : "partial";
   return {
-    meta,
+    meta: { ...meta, title_vi: metaVi?.title_vi || null },
     speakers: safeParseJsonArray(spRow?.speakers_json),
-    blocks: safeParseJsonArray(joined),
+    blocks,
+    blocks_vi: blocksVi,
+    translation: {
+      status,
+      translatedBlocks: translatedCount,
+      totalBlocks,
+    },
   };
 }
 

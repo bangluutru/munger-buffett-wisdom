@@ -323,6 +323,8 @@ test("document reader returns valid blocks and blocks path traversal", async () 
     assert.equal(ok.status, 200);
     const data = await ok.json();
     assert.ok(Array.isArray(data.blocks) && data.blocks.length > 0);
+    assert.ok(data.translation && ["none", "partial", "full"].includes(data.translation.status));
+    assert.ok(data.blocks_vi === null || (Array.isArray(data.blocks_vi) && data.blocks_vi.length === data.blocks.length));
 
     const bad = await fetch(`${baseUrl}/api/doc/munger/..%2F..%2Fcatalog`, {
       headers: { "User-Agent": BROWSER_UA },
